@@ -1,0 +1,21 @@
+# Architecture Decision Records (ADR)
+
+本目录记录 XPR 量化交易系统的架构决策。每条 ADR 记录一个重要决策的上下文、选择和后果。
+
+## ADR 列表
+
+| 编号 | 标题 | 状态 | 日期 |
+|------|------|------|------|
+| [ADR-001](ADR-001-hexagonal-architecture.md) | 六边形架构（Ports & Adapters） | Accepted | 2026-07-22 |
+| [ADR-002](ADR-002-ddd-seven-contexts.md) | DDD 七限界上下文划分 | Accepted | 2026-07-22 |
+| [ADR-003](ADR-003-result-typealias.md) | Result 类型使用 TypeAlias | Accepted | 2026-07-22 |
+| [ADR-004](ADR-004-di-generic-registration.md) | DI 容器 Generic 类型注册 | Accepted | 2026-07-22 |
+| [ADR-005](ADR-005-runtime-mode-enum.md) | RuntimeMode 枚举设计 | Accepted | 2026-07-22 |
+| [ADR-006](ADR-006-net-position-mode.md) | 单向持仓模式（net mode） | Accepted | 2026-07-22 |
+
+## 规则
+
+- 一条 AIR 对应一个不可逆的架构决策
+- 状态流：Proposed -> Accepted -> Superseded（不接受 Rejected，被否决的提案不记录）
+- 被 Supersede 的 ADR 保留原文，在头部标注替代者编号
+- 新 ADR 编号递增，不复用

@@ -1,0 +1,28 @@
+# XPR 默认配置 — 所有环境共享的基础配置
+# 依据：P1-1 多环境配置、MASTER-020~026 交易参数
+# 注意：M1 阶段仅框架，具体值在 M2 填充
+
+environment: development
+
+trading:
+  symbol: "XRP-USDT-SWAP"
+  position_mode: "net"
+  leverage: 3
+
+okx:
+  rest_url: "https://www.okx.com"
+  ws_public_url: "wss://ws.okx.com:8443/ws/v5/public"
+  ws_private_url: "wss://ws.okx.com:8443/ws/v5/private"
+
+database:
+  host: "localhost"
+  port: 5432
+  name: "xpr"
+
+redis:
+  host: "localhost"
+  port: 6379
+
+logging:
+  level: "INFO"
+  format: "json"

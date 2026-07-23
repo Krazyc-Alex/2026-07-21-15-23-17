@@ -1,0 +1,74 @@
+%% XPR 六边形架构分层图
+%% 对应 ADR-001: 六边形架构（Ports & Adapters）
+%% 渲染: VS Code Mermaid 插件 / GitHub / mmdc
+
+graph TD
+    subgraph Entry["Entry 层 — 应用入口"]
+        BOOT["ApplicationBootstrap<br/>DI 容器组装<br/>RuntimeMode 切换"]
+    end
+
+    subgraph Adapters["Adapters 层 — 适配器（实现端口）"]
+        OKX["OKX Adapter<br/>REST + WebSocket"]
+        DB["Database Adapter<br/>PostgreSQL"]
+        REDIS["Redis Adapter<br/>缓存 + PubSub"]
+        BT["Backtest Adapter<br/>回测引擎"]
+    end
+
+    subgraph UseCases["Use Cases 层 — 用例编排"]
+        UC_MARKET["Market UseCase<br/>行情订阅"]
+        UC_ORDER["Order UseCase<br/>订单管理"]
+        UC_RISK["Risk UseCase<br/>风控检查"]
+        UC_STRAT["Strategy UseCase<br/>策略调度"]
+    end
+
+    subgraph Ports["Ports 层 — 端口接口（6 ABC）"]
+        P_MARKET["MarketDataPort"]
+        P_ORDER["OrderPort"]
+        P_ACCOUNT["AccountPort"]
+        P_RISK["RiskPort"]
+        P_REPO["RepositoryPort"]
+        P_NOTIFY["NotificationPort"]
+    end
+
+    subgraph Domain["Domain 层 — 领域核心（7 上下文）"]
+        D_SHARED["shared"]
+        D_ORDER["order"]
+        D_RISK["risk"]
+        D_STRAT["strategy"]
+        D_MARKET["market"]
+        D_ACCOUNT["account"]
+        D_FUND["fund_safety"]
+    end
+
+    BOOT -->|注入| OKX
+    BOOT -->|注入| DB
+    BOOT -->|注入| REDIS
+    BOOT -->|注入| BT
+
+    OKX -.->|实现| P_MARKET
+    OKX -.->|实现| P_ORDER
+    OKX -.->|实现| P_ACCOUNT
+    DB -.->|实现| P_REPO
+    REDIS -.->|实现| P_NOTIFY
+    BT -.->|实现| P_MARKET
+
+    UC_MARKET --> P_MARKET
+    UC_ORDER --> P_ORDER
+    UC_RISK --> P_RISK
+    UC_STRAT --> P_MARKET
+
+    P_MARKET --> D_MARKET
+    P_ORDER --> D_ORDER
+    P_RISK --> D_RISK
+    P_ACCOUNT --> D_ACCOUNT
+
+    D_ORDER --> D_SHARED
+    D_RISK --> D_SHARED
+    D_STRAT --> D_SHARED
+    D_MARKET --> D_SHARED
+    D_ACCOUNT --> D_SHARED
+    D_FUND --> D_SHARED
+
+    style Domain fill:#EEEDFE,stroke:#534AB7,stroke-width:1px
+    style Ports fill:#E1F5EE,stroke:#0F6E56,stroke-width:1px
+    style Entry fill:#E6F1FB,stroke:#185FA5,stroke-width:1px

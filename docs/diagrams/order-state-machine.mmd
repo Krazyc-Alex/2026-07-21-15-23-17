@@ -1,0 +1,24 @@
+%% XPR 订单状态机状态流转图
+%% 对应: xpr/domain/order/state_machine.py
+%% 渲染: VS Code Mermaid 插件 / GitHub / mmdc
+
+stateDiagram-v2
+    [*] --> PENDING: create_order()
+
+    PENDING --> PARTIALLY_FILLED: partial_fill(qty)
+    PENDING --> FILLED: full_fill(qty)
+    PENDING --> CANCELLED: cancel()
+    PENDING --> REJECTED: reject(reason)
+
+    PARTIALLY_FILLED --> FILLED: full_fill(remaining)
+    PARTIALLY_FILLED --> CANCELLED: cancel()
+
+    FILLED --> [*]: terminal
+    CANCELLED --> [*]: terminal
+    REJECTED --> [*]: terminal
+
+    note right of PENDING: 订单已提交，等待交易所匹配
+    note right of PARTIALLY_FILLED: 部分成交，继续等待剩余数量
+    note right of FILLED: 完全成交，终态
+    note right of CANCELLED: 已撤销，终态
+    note right of REJECTED: 已拒绝，终态

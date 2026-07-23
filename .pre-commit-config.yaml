@@ -1,0 +1,35 @@
+# XPR 量化交易系统 — pre-commit 钩子配置
+# 依据：CODE-060~080 编码规范、CICD-030 CI 门禁
+# 安装：pre-commit install（首次使用）
+# 触发：git commit 时自动运行
+
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.5.0
+    hooks:
+      - id: ruff
+        args: [--fix]
+        files: ^xpr/|^tests/
+      - id: ruff-format
+        files: ^xpr/|^tests/
+
+  - repo: https://github.com/pre-commit/mirrors-mypy
+    rev: v1.10.0
+    hooks:
+      - id: mypy
+        args: [--strict]
+        files: ^xpr/
+        additional_dependencies: []
+
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v4.6.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-yaml
+        files: \.(yaml|yml)$
+      - id: check-toml
+        files: \.toml$
+      - id: check-merge-conflict
+      - id: check-added-large-files
+        args: [--maxkb=500]

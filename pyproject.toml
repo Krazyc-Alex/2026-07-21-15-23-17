@@ -1,0 +1,159 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "xpr"
+version = "0.1.0"
+description = "XPR — 企业级 OKX 永续合约量化交易系统"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+authors = [{ name = "XPR Team" }]
+dependencies = []
+
+[project.optional-dependencies]
+dev = [
+    "ruff>=0.5.0",
+    "mypy>=1.10.0",
+    "pytest>=8.0.0",
+    "pytest-cov>=5.0.0",
+    "pytest-asyncio>=0.23.0",
+    "import-linter>=2.0.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["xpr"]
+
+# === Ruff 配置 ===
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = [
+    "E",    # pycodestyle errors
+    "W",    # pycodestyle warnings
+    "F",    # pyflakes
+    "I",    # isort
+    "B",    # flake8-bugbear
+    "C4",   # flake8-comprehensions
+    "UP",   # pyupgrade
+    "N",    # pep8-naming
+    "SIM",  # flake8-simplify
+]
+ignore = [
+    "E501",   # line too long (handled by formatter)
+    "UP040",  # TypeAlias -> type (P0-003 explicitly requires TypeAlias pattern)
+    "UP046",  # Generic subclass -> type parameters (P0-005 explicitly requires Generic pattern)
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["xpr"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+
+# === mypy 配置 ===
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_return_any = true
+warn_unused_configs = true
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+check_untyped_defs = true
+disallow_untyped_decorators = true
+no_implicit_optional = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+warn_no_return = true
+warn_unreachable = true
+
+[[tool.mypy.overrides]]
+module = "xpr.infrastructure.di.container"
+disallow_any_explicit = false
+
+# === pytest 配置 ===
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+markers = [
+    "unit: 单元测试",
+    "integration: 集成测试",
+    "fund_safety: 资金安全测试",
+    "slow: 慢速测试",
+]
+addopts = [
+    "-ra",
+    "--strict-markers",
+]
+
+# === coverage 配置 ===
+[tool.coverage.run]
+source = ["xpr"]
+omit = [
+    "*/tests/*",
+    "*/__init__.py",
+    "xpr/ports/*",             # 纯 ABC 接口（M1 无具体实现可测）
+    "xpr/domain/strategy/sizing.py",  # 纯 ABC（M11 实现）
+    "xpr/entry/bootstrap.py",   # M1 骨架（M2+ 测试）
+]
+
+[tool.coverage.report]
+fail_under = 90
+show_missing = true
+exclude_lines = [
+    "pragma: no cover",
+    "if __name__ == .__main__.:",
+    "if TYPE_CHECKING:",
+    "raise NotImplementedError",
+]
+
+# === import-linter 配置 ===
+[tool.importlinter]
+root_package = "xpr"
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "Domain layer has no external dependencies"
+type = "forbidden"
+source_modules = ["xpr.domain"]
+forbidden_modules = [
+    "xpr.adapters",
+    "xpr.infrastructure",
+    "xpr.use_cases",
+    "xpr.entry",
+    "xpr.ports",
+    "aiohttp",
+    "redis",
+    "sqlalchemy",
+    "pydantic",
+]
+
+[[tool.importlinter.contracts]]
+name = "Use cases depend only on domain and ports"
+type = "forbidden"
+source_modules = ["xpr.use_cases"]
+forbidden_modules = ["xpr.adapters", "xpr.infrastructure", "xpr.entry"]
+
+[[tool.importlinter.contracts]]
+name = "Adapters depend only on domain, ports and infrastructure"
+type = "forbidden"
+source_modules = ["xpr.adapters"]
+forbidden_modules = ["xpr.use_cases", "xpr.entry"]
+
+[[tool.importlinter.contracts]]
+name = "Ports have no technical dependencies"
+type = "forbidden"
+source_modules = ["xpr.ports"]
+forbidden_modules = [
+    "xpr.adapters",
+    "xpr.infrastructure",
+    "xpr.use_cases",
+    "xpr.entry",
+    "aiohttp",
+    "redis",
+    "sqlalchemy",
+    "pydantic",
+]

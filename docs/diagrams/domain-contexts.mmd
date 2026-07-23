@@ -1,0 +1,43 @@
+%% XPR DDD 七限界上下文关系图
+%% 对应 ADR-002: DDD 七限界上下文划分
+%% 渲染: VS Code Mermaid 插件 / GitHub / mmdc
+
+graph LR
+    subgraph Core["领域核心"]
+        SHARED["shared<br/>Result / Event / Type / Const"]
+    end
+
+    subgraph Trading["交易域"]
+        ORDER["order<br/>Order / StateMachine"]
+        RISK["risk<br/>RiskRule / Breaker"]
+        STRAT["strategy<br/>Signal / StrategyBase"]
+    end
+
+    subgraph Data["数据域"]
+        MARKET["market<br/>Candle / Tick / Book"]
+        ACCOUNT["account<br/>Position / Balance"]
+    end
+
+    subgraph Safety["安全域"]
+        FUND["fund_safety<br/>SafetyCheck / Context"]
+    end
+
+    SHARED -->|提供基础类型| ORDER
+    SHARED -->|提供基础类型| RISK
+    SHARED -->|提供基础类型| STRAT
+    SHARED -->|提供基础类型| MARKET
+    SHARED -->|提供基础类型| ACCOUNT
+    SHARED -->|提供基础类型| FUND
+
+    ORDER -.->|事件: OrderFilled| RISK
+    ORDER -.->|事件: OrderRejected| STRAT
+    MARKET -.->|事件: MarketEvent| STRAT
+    STRAT -.->|信号: Signal| ORDER
+    RISK -.->|检查结果| ORDER
+    ACCOUNT -.->|持仓快照| FUND
+    ACCOUNT -.->|持仓快照| RISK
+
+    style Core fill:#EEEDFE,stroke:#534AB7,stroke-width:1px
+    style Trading fill:#E6F1FB,stroke:#185FA5,stroke-width:1px
+    style Data fill:#E1F5EE,stroke:#0F6E56,stroke-width:1px
+    style Safety fill:#FAEEDA,stroke:#BA7517,stroke-width:1px

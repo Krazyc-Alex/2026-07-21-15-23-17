@@ -1,0 +1,54 @@
+# XPR 量化交易系统 — 开发环境 Docker Compose
+# 依据：DEPLOY-020 开发环境、D2 Docker Compose 起步
+# 使用：docker compose -f deploy/docker/docker-compose.dev.yml up -d
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: xpr-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: xpr
+      POSTGRES_USER: xpr
+      POSTGRES_PASSWORD: xpr_dev_password
+      TZ: Asia/Shanghai
+    ports:
+      - "5432:5432"
+    volumes:
+      - xpr_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U xpr -d xpr"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - xpr_dev
+
+  redis:
+    image: redis:7-alpine
+    container_name: xpr-redis
+    restart: unless-stopped
+    command: redis-server --requirepass xpr_dev_password --maxmemory 256mb --maxmemory-policy allkeys-lru
+    ports:
+      - "6379:6379"
+    volumes:
+      - xpr_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "xpr_dev_password", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    networks:
+      - xpr_dev
+
+volumes:
+  xpr_pg_data:
+    driver: local
+  xpr_redis_data:
+    driver: local
+
+networks:
+  xpr_dev:
+    driver: bridge

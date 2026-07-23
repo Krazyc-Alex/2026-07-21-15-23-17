@@ -1,0 +1,29 @@
+# XPR 实盘环境配置 — 严格风控
+# 依据：P1-1、D6 小仓位 live、RISK-010~050 风控规范
+# 警告：实盘环境涉及真实资金，所有参数必须经过 paper 验证后才可调整
+
+environment: live
+
+okx:
+  simulated: 0  # 实盘
+
+trading:
+  leverage: 3
+  margin_mode: "cross"
+
+risk:
+  max_position_size: 20  # 实盘小仓位起步
+  max_daily_loss_pct: 2.0
+  max_drawdown_pct: 10.0
+  circuit_breaker_threshold: 2  # 实盘更严格
+
+logging:
+  level: "INFO"
+  format: "json"
+
+# 实盘通知（M17 监控填充）
+notification:
+  enabled: true
+  channels:
+    - "telegram"
+    - "email"

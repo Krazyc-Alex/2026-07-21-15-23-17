@@ -5,14 +5,16 @@
 
 注意：
     - 密钥、URL 等环境相关配置不在常量中，通过配置文件管理（M2）。
-    - 风控阈值通过配置文件管理，此处仅定义枚举和默认值。
+    - 风控阈值（日最大亏损 / 最大回撤 / 单标的最大保证金占用）仅在配置层
+      ``infrastructure/config/schema.py`` 中定义，作为单一来源（Single Source of Truth），
+      本文件不持有任何业务可调参数，避免与配置漂移（依据评审裁决 2026-07-24）。
 """
 
 from __future__ import annotations
 
 from decimal import Decimal
 
-from xpr.domain.shared.types import Interval, Percentage, Price, Quantity, Symbol
+from xpr.domain.shared.types import Interval, Price, Quantity, Symbol
 
 # === 交易标的（MASTER-020）===
 
@@ -71,17 +73,6 @@ MIN_ORDER_SIZE: Quantity = Quantity(Decimal("1"))
 
 MAX_ORDER_SIZE: Quantity = Quantity(Decimal("100000"))
 """最大下单数量（张）。依据 OKX-053 maxSz。"""
-
-# === 风控默认值（可被配置覆盖）===
-
-DEFAULT_MAX_DAILY_LOSS: Percentage = Percentage(Decimal("5"))
-"""日最大亏损比例默认值：5%。"""
-
-DEFAULT_MAX_DRAWDOWN: Percentage = Percentage(Decimal("15"))
-"""最大回撤比例默认值：15%。"""
-
-DEFAULT_MAX_POSITION_RATIO: Percentage = Percentage(Decimal("30"))
-"""单标的最大保证金占用比例默认值：30%。"""
 
 # === 时间常量 ===
 

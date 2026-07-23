@@ -12,6 +12,8 @@
 | [ADR-004](ADR-004-di-generic-registration.md) | DI 容器 Generic 类型注册 | Accepted | 2026-07-22 |
 | [ADR-005](ADR-005-runtime-mode-enum.md) | RuntimeMode 枚举设计 | Accepted | 2026-07-22 |
 | [ADR-006](ADR-006-net-position-mode.md) | 单向持仓模式（net mode） | Accepted | 2026-07-22 |
+| [ADR-007](ADR-007-shared-boundary.md) | shared 模块的边界规则 | Accepted | 2026-07-24 |
+| [ADR-008](ADR-008-time-representation.md) | 时间表示的规范 | Accepted | 2026-07-24 |
 
 ## 规则
 

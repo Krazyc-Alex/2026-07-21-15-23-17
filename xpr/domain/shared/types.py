@@ -8,7 +8,6 @@
     Timestamp    — Unix 毫秒时间戳
     Price        — 价格（Decimal 子类型）
     Quantity     — 数量（合约张数）
-    OrderId      — 订单 ID
     ClientOrderId — 客户端订单 ID（幂等键）
     ExchangeOrderId — 交易所订单 ID
     TradeId      — 成交 ID
@@ -28,9 +27,6 @@ Symbol = NewType("Symbol", str)
 
 Timestamp = NewType("Timestamp", int)
 """Unix 毫秒时间戳。OKX API 统一使用毫秒精度。"""
-
-OrderId = NewType("OrderId", str)
-"""系统内部订单 ID。"""
 
 ClientOrderId = NewType("ClientOrderId", str)
 """客户端订单 ID（OKX clOrdId）。用于幂等控制，防止重复下单。"""

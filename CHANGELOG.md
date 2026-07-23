@@ -1,0 +1,75 @@
+# Changelog
+
+本项目所有重要变更记录于此文件。格式基于 [Keep a Changelog](https://keepachangelog.com/)，
+版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/) 与项目 18 Milestone 节奏。
+
+每个 Milestone 完成时打 Git 标签 `vX.Y.0`。
+
+## [Unreleased]
+
+### Added
+- `docs/adr/` 架构决策记录（ADR-001~006）。
+- `CHANGELOG.md` 建立。
+
+### Changed
+- 清理工作树缓存目录（`.ruff_cache`/`.mypy_cache`/`.pytest_cache`/`.import_linter_cache`），
+  均已由 `.gitignore` 忽略。
+
+## [0.4.0] - 2026-07-23
+
+### Added
+- **M4 数据库层（MS-004）**
+  - PostgreSQL 异步引擎与异步会话工厂（`asyncpg` + `AsyncSession`）。
+  - SQLAlchemy 2.0 ORM 模型：`candles`（RANGE 分区父表 + 6 个月分区）、`orders`/`signals`/`positions` 及约束/索引。
+  - 仓储实现（candle/order/position/signal）+ 确定性 UUID5 幂等 upsert。
+  - ORM↔领域映射层（NewType 安全转换）。
+  - 数据库健康检查（连接 + 连接池状态）。
+  - Redis 适配器：JSON 缓存、分布式锁（ttl≤30s 校验）、PubSub。
+  - Alembic 迁移骨架：`env.py`（异步）+ `001_initial_schema.py`，offline DDL 校验通过。
+  - `bootstrap.py` 集成：引擎/会话工厂/Redis 异步注册与释放。
+
+### Changed
+- `pyproject.toml` 增加 Alembic / 迁移相关 per-file-ignores（E402 for `alembic/env.py`）。
+
+### Fixed
+- 修复 `mappers.py` 中 NewType（Price/Quantity/ClientOrderId/ExchangeOrderId）误用 `.value` 的类型错误。
+- 修复 `health.py` / `redis/cache.py` / `redis/pubsub.py` 的 mypy --strict 类型断言。
+
+## [0.3.0] - 2026-07-23
+
+### Added
+- **M3 日志系统（MS-003）**
+  - `StructuredJSONFormatter` 与 `ConsoleFormatter`（开发用）。
+  - `ContextVar` 日志上下文（trace_id + 结构化字段）。
+  - `StructuredLogger` 包装器（`**kwargs` → `extra={"_structured": ...}`）。
+  - `LoggingConfigurator`：JSON/Console + 文件轮转（size/time）+ 异步 QueueHandler/QueueListener。
+  - 敏感字段自动脱敏（复用 M2 masking）。
+  - `bootstrap.py` 集成日志配置与关闭。
+
+## [0.2.0] - 2026-07-23
+
+### Added
+- **M2 配置中心（MS-002）**
+  - 9 个 Pydantic 配置模型，`SecretStr` 敏感字段。
+  - 配置优先级链（default.yaml < env.yaml < .env < 环境变量）。
+  - `SecretProvider` ABC（当前 `EnvSecretProvider`，预留 Vault）。
+  - 密钥脱敏工具。
+  - 5 套环境配置（default/development/test/paper/live）。
+
+## [0.1.0] - 2026-07-22
+
+### Added
+- **M1 架构骨架（MS-001）**
+  - 六边形架构分层：domain / ports / use_cases / adapters / infrastructure / entry。
+  - DDD 七限界上下文：market / order / account / risk / strategy / fund_safety / shared。
+  - 端口抽象（repository / market_data / order / account / risk / notification）。
+  - 依赖注入容器（DI）。
+  - 运行模式枚举（BACKTEST / PAPER / LIVE）。
+  - AI 开发规范体系（XPR_MASTER_SPEC + 17 份规范文档）。
+  - 6 个架构决策记录（ADR）。
+  - pre-commit、CI 工作流、部署骨架。
+
+[0.4.0]: https://github.com/local/xpr/releases/tag/v0.4.0
+[0.3.0]: https://github.com/local/xpr/releases/tag/v0.3.0
+[0.2.0]: https://github.com/local/xpr/releases/tag/v0.2.0
+[0.1.0]: https://github.com/local/xpr/releases/tag/v0.1.0

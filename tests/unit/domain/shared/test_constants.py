@@ -14,9 +14,6 @@ from xpr.domain.shared.constants import (
     CONTRACT_VALUE,
     DEFAULT_LEVERAGE,
     DEFAULT_MARGIN_MODE,
-    DEFAULT_MAX_DAILY_LOSS,
-    DEFAULT_MAX_DRAWDOWN,
-    DEFAULT_MAX_POSITION_RATIO,
     INSTRUMENT_TYPE,
     INTERVAL_1H,
     INTERVAL_15M,
@@ -105,19 +102,6 @@ class TestContractSpec:
 
     def test_max_order_size(self) -> None:
         assert Decimal("100000") == MAX_ORDER_SIZE
-
-
-class TestRiskDefaults:
-    """风控默认值测试。"""
-
-    def test_default_max_daily_loss(self) -> None:
-        assert Decimal("5") == DEFAULT_MAX_DAILY_LOSS
-
-    def test_default_max_drawdown(self) -> None:
-        assert Decimal("15") == DEFAULT_MAX_DRAWDOWN
-
-    def test_default_max_position_ratio(self) -> None:
-        assert Decimal("30") == DEFAULT_MAX_POSITION_RATIO
 
 
 class TestTimeConstants:

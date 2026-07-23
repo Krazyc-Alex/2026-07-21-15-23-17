@@ -1,11 +1,11 @@
 # XPR 模拟盘环境配置 — OKX 模拟盘 API
 # 依据：P1-1、D6 严格 paper → small live 节奏
+# 警告：模拟盘 API 凭证必须通过 .env 或环境变量注入，禁止写入此文件
 
 environment: paper
 
 okx:
-  simulated: 1  # OKX 模拟盘
-  rest_url: "https://www.okx.com"
+  simulated: 1
   ws_public_url: "wss://ws.okx.com:8443/ws/v5/public?brokerId=okxpaper"
   ws_private_url: "wss://ws.okx.com:8443/ws/v5/private?brokerId=okxpaper"
 
@@ -14,8 +14,9 @@ trading:
   margin_mode: "cross"
 
 risk:
-  max_position_size: 50  # 模拟盘保守仓位
+  max_position_size: 50
   max_daily_loss_pct: 3.0
+  max_drawdown_pct: 10.0
   circuit_breaker_threshold: 3
 
 logging:

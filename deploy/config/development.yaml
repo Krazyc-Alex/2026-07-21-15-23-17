@@ -1,25 +1,16 @@
 # XPR 开发环境配置 — 覆盖 default.yaml
-# 依据：P1-1 多环境配置
+# 依据：P1-1 多环境配置、TDS-165（环境隔离）
 
 environment: development
 
 okx:
-  simulated: 1  # 模拟盘
+  simulated: 1
 
 logging:
   level: "DEBUG"
   format: "console"
 
 database:
-  host: "localhost"
-  port: 5432
-  name: "xpr"
-  user: "xpr"
   pool_size: 5
   max_overflow: 10
   echo: true
-
-redis:
-  host: "localhost"
-  port: 6379
-  db: 0

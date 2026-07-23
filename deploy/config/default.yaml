@@ -1,28 +1,57 @@
 # XPR 默认配置 — 所有环境共享的基础配置
-# 依据：P1-1 多环境配置、MASTER-020~026 交易参数
-# 注意：M1 阶段仅框架，具体值在 M2 填充
+# 依据：TDS-130（配置优先级）、MASTER-020~026（交易参数）
+# 敏感字段（密码/API密钥）不在此文件中，通过 .env 或环境变量注入（TDS-133）
 
 environment: development
+app_name: xpr
 
 trading:
   symbol: "XRP-USDT-SWAP"
   position_mode: "net"
   leverage: 3
+  margin_mode: "cross"
 
 okx:
+  simulated: 1
   rest_url: "https://www.okx.com"
   ws_public_url: "wss://ws.okx.com:8443/ws/v5/public"
   ws_private_url: "wss://ws.okx.com:8443/ws/v5/private"
+  timeout_seconds: 10
 
 database:
   host: "localhost"
   port: 5432
   name: "xpr"
+  user: "xpr"
+  pool_size: 10
+  max_overflow: 20
+  echo: false
 
 redis:
   host: "localhost"
   port: 6379
+  db: 0
+  maxmemory: "256mb"
+
+risk:
+  max_position_size: 100
+  max_daily_loss_pct: 5.0
+  max_drawdown_pct: 15.0
+  circuit_breaker_threshold: 3
 
 logging:
   level: "INFO"
   format: "json"
+  file_path: null
+  max_file_size_mb: 100
+  backup_count: 5
+
+dashboard:
+  enabled: false
+  host: "0.0.0.0"
+  port: 8080
+
+monitoring:
+  enabled: false
+  metrics_interval_seconds: 5
+  notification_channels: []

@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
 from uuid import UUID
 
 from xpr.domain.order.events import OrderCancelled, OrderFilled, OrderRejected, OrderSubmitted
@@ -31,12 +32,12 @@ class TestOrderSubmitted:
             symbol=Symbol("XRP-USDT-SWAP"),
             side=OrderSide.BUY,
             order_type=OrderType.LIMIT,
-            size=Quantity(10),
-            price=Price(0.5234),
+            size=Quantity(Decimal("10")),
+            price=Price(Decimal("0.5234")),
         )
         assert event.client_order_id == "test-001"
         assert event.side == OrderSide.BUY
-        assert event.price == 0.5234
+        assert event.price == Decimal("0.5234")
 
 
 class TestOrderFilled:
@@ -53,11 +54,11 @@ class TestOrderFilled:
     def test_with_fields(self) -> None:
         event = OrderFilled(
             client_order_id=ClientOrderId("test-001"),
-            fill_price=Price(0.5234),
-            fill_quantity=Quantity(5),
+            fill_price=Price(Decimal("0.5234")),
+            fill_quantity=Quantity(Decimal("5")),
             status=OrderStatus.PARTIALLY_FILLED,
         )
-        assert event.fill_price == 0.5234
+        assert event.fill_price == Decimal("0.5234")
         assert event.status == OrderStatus.PARTIALLY_FILLED
 
 
@@ -71,7 +72,7 @@ class TestOrderCancelled:
     def test_with_fields(self) -> None:
         event = OrderCancelled(
             client_order_id=ClientOrderId("test-001"),
-            cancelled_size=Quantity(5),
+            cancelled_size=Quantity(Decimal("5")),
         )
         assert event.cancelled_size == 5
 

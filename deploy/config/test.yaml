@@ -1,0 +1,28 @@
+# XPR 测试环境配置 — 自动化测试使用
+# 依据：TDS-165（环境隔离）、CODE-126（单元测试不依赖外部网络）
+
+environment: test
+
+okx:
+  simulated: 1
+
+logging:
+  level: "DEBUG"
+  format: "console"
+
+database:
+  host: "localhost"
+  port: 5432
+  name: "xpr_test"
+  pool_size: 2
+  max_overflow: 5
+  echo: false
+
+redis:
+  db: 1
+
+risk:
+  max_position_size: 10
+  max_daily_loss_pct: 10.0
+  max_drawdown_pct: 20.0
+  circuit_breaker_threshold: 5

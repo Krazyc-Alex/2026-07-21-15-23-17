@@ -105,7 +105,7 @@ class TestDIContainerFactory:
 
         service = container.resolve(MyService)
         assert created is True
-        assert isinstance(service, MyService)
+        assert isinstance(service, MyService)  # type: ignore[unreachable]
 
     def test_factory_caches_singleton(self) -> None:
         container = DIContainer()

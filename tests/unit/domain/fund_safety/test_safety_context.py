@@ -68,7 +68,9 @@ class TestFundSafetyContextPosition:
         ctx = FundSafetyContext()
         ctx.update_position_snapshot(Symbol("XRP-USDT-SWAP"), {"size": 10, "side": "long"})
         assert Symbol("XRP-USDT-SWAP") in ctx.position_snapshot
-        assert ctx.position_snapshot[Symbol("XRP-USDT-SWAP")]["size"] == 10
+        position = ctx.position_snapshot[Symbol("XRP-USDT-SWAP")]
+        assert isinstance(position, dict)
+        assert position["size"] == 10
 
 
 class TestFundSafetyContextReset:

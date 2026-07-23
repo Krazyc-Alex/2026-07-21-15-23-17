@@ -1,6 +1,6 @@
 """ApplicationBootstrap 测试。
 
-验证配置加载、DI 容器组装、环境模式映射。
+验证配置加载、DI 容器组装、环境模式映射、日志系统集成（M3）。
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ from xpr.domain.shared.environment import RuntimeMode
 from xpr.entry.bootstrap import ApplicationBootstrap, _environment_to_mode
 from xpr.infrastructure.config import SystemConfig
 from xpr.infrastructure.di.container import DIContainer
+from xpr.infrastructure.logging.configurator import LoggingConfigurator
 
 
 class TestEnvironmentToMode:
@@ -106,7 +107,34 @@ class TestApplicationBootstrap:
         assert bootstrap.container.has(SystemConfig) is False
 
     def test_configure_is_noop(self, config_dir: Path, env_file: Path) -> None:
-        """configure 在 M2 阶段为空操作。"""
+        """configure 在 M3 阶段为空操作（日志已在 __init__ 中配置）。"""
         bootstrap = ApplicationBootstrap("development", config_dir, env_file)
         # Should not raise
         bootstrap.configure()
+
+
+class TestBootstrapLoggingIntegration:
+    """ApplicationBootstrap 与 LoggingConfigurator 集成测试（M3）。"""
+
+    def test_init_configures_logging(self, config_dir: Path, env_file: Path) -> None:
+        """__init__ 后日志系统已配置。"""
+        ApplicationBootstrap("development", config_dir, env_file)
+        assert LoggingConfigurator.is_configured() is True
+
+    def test_shutdown_stops_logging(self, config_dir: Path, env_file: Path) -> None:
+        """shutdown 后日志系统已关闭。"""
+        bootstrap = ApplicationBootstrap("development", config_dir, env_file)
+        assert LoggingConfigurator.is_configured() is True
+
+        bootstrap.shutdown()
+        assert LoggingConfigurator.is_configured() is False
+
+    def test_shutdown_clears_container_and_logging(self, config_dir: Path, env_file: Path) -> None:
+        """shutdown 同时清理 DI 容器和日志系统。"""
+        bootstrap = ApplicationBootstrap("development", config_dir, env_file)
+        assert bootstrap.container.has(SystemConfig) is True
+        assert LoggingConfigurator.is_configured() is True
+
+        bootstrap.shutdown()
+        assert bootstrap.container.has(SystemConfig) is False
+        assert LoggingConfigurator.is_configured() is False

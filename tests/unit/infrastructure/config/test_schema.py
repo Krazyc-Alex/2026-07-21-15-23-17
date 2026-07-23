@@ -36,6 +36,13 @@ class TestLoggingConfig:
         assert config.file_path is None
         assert config.max_file_size_mb == 100
         assert config.backup_count == 5
+        # M3 新增字段默认值
+        assert config.module_levels == {}
+        assert config.rotation_type == "size"
+        assert config.rotation_when == "MIDNIGHT"
+        assert config.rotation_interval == 1
+        assert config.use_async is True
+        assert config.date_format == "%Y-%m-%dT%H:%M:%S.%fZ"
 
     def test_valid_values(self) -> None:
         """合法值通过校验。"""
@@ -84,6 +91,79 @@ class TestLoggingConfig:
         config = LoggingConfig()
         with pytest.raises(ValidationError):
             config.level = "TRACE"  # type: ignore[assignment]
+
+    # === M3 新增字段测试 ===
+
+    def test_module_levels_valid(self) -> None:
+        """合法的模块级别配置。"""
+        config = LoggingConfig(
+            module_levels={
+                "xpr.adapters": "WARNING",
+                "xpr.infrastructure": "ERROR",
+            }
+        )
+        assert config.module_levels["xpr.adapters"] == "WARNING"
+        assert config.module_levels["xpr.infrastructure"] == "ERROR"
+
+    def test_module_levels_case_insensitive(self) -> None:
+        """模块级别不区分大小写，自动转大写。"""
+        config = LoggingConfig(module_levels={"test.module": "warning"})
+        assert config.module_levels["test.module"] == "WARNING"
+
+    def test_module_levels_invalid_level(self) -> None:
+        """模块级别值非法时被拒绝。"""
+        with pytest.raises(ValidationError):
+            LoggingConfig(module_levels={"test.module": "TRACE"})
+
+    def test_module_levels_empty(self) -> None:
+        """空 module_levels 合法。"""
+        config = LoggingConfig(module_levels={})
+        assert config.module_levels == {}
+
+    def test_rotation_type_valid(self) -> None:
+        """合法轮转类型。"""
+        config = LoggingConfig(rotation_type="time")
+        assert config.rotation_type == "time"
+
+    def test_rotation_type_invalid(self) -> None:
+        """非法轮转类型被拒绝。"""
+        with pytest.raises(ValidationError):
+            LoggingConfig(rotation_type="daily")  # type: ignore[arg-type]
+
+    def test_rotation_when_valid(self) -> None:
+        """合法的时间轮转单位。"""
+        config = LoggingConfig(rotation_when="H")
+        assert config.rotation_when == "H"
+
+    def test_rotation_when_invalid(self) -> None:
+        """非法的时间轮转单位被拒绝。"""
+        with pytest.raises(ValidationError):
+            LoggingConfig(rotation_when="WEEK")  # type: ignore[arg-type]
+
+    def test_rotation_interval_valid(self) -> None:
+        """合法的时间轮转间隔。"""
+        config = LoggingConfig(rotation_interval=6)
+        assert config.rotation_interval == 6
+
+    def test_rotation_interval_zero(self) -> None:
+        """轮转间隔为 0 被拒绝。"""
+        with pytest.raises(ValidationError):
+            LoggingConfig(rotation_interval=0)
+
+    def test_use_async_default_true(self) -> None:
+        """异步日志默认启用。"""
+        config = LoggingConfig()
+        assert config.use_async is True
+
+    def test_use_async_false(self) -> None:
+        """可以禁用异步日志。"""
+        config = LoggingConfig(use_async=False)
+        assert config.use_async is False
+
+    def test_custom_date_format(self) -> None:
+        """自定义时间戳格式。"""
+        config = LoggingConfig(date_format="%Y-%m-%d %H:%M:%S")
+        assert config.date_format == "%Y-%m-%d %H:%M:%S"
 
 
 class TestDatabaseConfig:

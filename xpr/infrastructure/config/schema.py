@@ -27,13 +27,20 @@ class LoggingConfig(_BaseConfigModel):
     """日志配置。
 
     依据 TDS-190（JSON 格式）、CODE-082~086（日志级别）。
+    M3 扩展：按模块级别配置（AC4）、文件轮转策略、异步日志（TDS-193）。
 
     Attributes:
-        level: 日志级别。
+        level: 全局日志级别。
         format: 日志格式（json/console）。
         file_path: 日志文件路径，None 表示只输出到 stdout。
-        max_file_size_mb: 单个日志文件最大大小（MB）。
+        max_file_size_mb: 单个日志文件最大大小（MB），按大小轮转时使用。
         backup_count: 保留的日志文件备份数。
+        module_levels: 按模块独立配置日志级别（AC4），键为模块名，值为级别。
+        rotation_type: 文件轮转策略（size=按大小，time=按时间）。
+        rotation_when: 时间轮转单位（S/M/H/D/MIDNIGHT），仅 rotation_type=time 时生效。
+        rotation_interval: 时间轮转间隔数量，仅 rotation_type=time 时生效。
+        use_async: 是否使用异步日志（QueueHandler/QueueListener），依据 TDS-193。
+        date_format: 时间戳格式字符串。
     """
 
     level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
@@ -41,6 +48,36 @@ class LoggingConfig(_BaseConfigModel):
     file_path: str | None = None
     max_file_size_mb: int = Field(default=100, ge=1, le=1024)
     backup_count: int = Field(default=5, ge=1, le=100)
+    module_levels: dict[str, str] = Field(default_factory=dict)
+    rotation_type: Literal["size", "time"] = "size"
+    rotation_when: Literal["S", "M", "H", "D", "MIDNIGHT"] = "MIDNIGHT"
+    rotation_interval: int = Field(default=1, ge=1)
+    use_async: bool = True
+    date_format: str = "%Y-%m-%dT%H:%M:%S.%fZ"
+
+    @field_validator("module_levels")
+    @classmethod
+    def validate_module_levels(cls, v: dict[str, str]) -> dict[str, str]:
+        """校验模块级别值必须为有效日志级别。
+
+        Args:
+            v: 模块级别字典。
+
+        Returns:
+            校验后的字典。
+
+        Raises:
+            ValueError: 级别值不在允许列表中。
+        """
+        valid_levels = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
+        for module, level in v.items():
+            if level.upper() not in valid_levels:
+                raise ValueError(
+                    f"模块 '{module}' 的日志级别 '{level}' 无效，"
+                    f"支持: {', '.join(sorted(valid_levels))}"
+                )
+        # 统一转为大写
+        return {k: v_.upper() for k, v_ in v.items()}
 
 
 class DatabaseConfig(_BaseConfigModel):

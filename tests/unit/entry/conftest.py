@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from xpr.infrastructure.logging.configurator import LoggingConfigurator
+
 # 默认 YAML 配置内容（与 config conftest 一致）
 _DEFAULT_YAML = """
 environment: development
@@ -144,3 +146,10 @@ def restore_env() -> object:
             del os.environ[key]
     for key, value in original_xpr_vars.items():
         os.environ[key] = value
+
+
+@pytest.fixture(autouse=True)
+def restore_logging() -> object:
+    """每个测试后重置日志系统，防止 ApplicationBootstrap 配置的日志状态泄漏。"""
+    yield
+    LoggingConfigurator.reset()

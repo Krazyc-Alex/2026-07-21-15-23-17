@@ -1,6 +1,7 @@
 """ApplicationBootstrap 测试。
 
-验证配置加载、DI 容器组装、环境模式映射、日志系统集成（M3）。
+验证配置加载、DI 容器组装、环境模式映射、日志系统集成（M3），
+以及 M4 数据库引擎 / 会话工厂 / Redis 客户端的装配与释放。
 """
 
 from __future__ import annotations
@@ -8,6 +9,8 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from redis.asyncio import Redis
+from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
 from xpr.domain.shared.environment import RuntimeMode
 from xpr.entry.bootstrap import ApplicationBootstrap, _environment_to_mode
@@ -106,11 +109,32 @@ class TestApplicationBootstrap:
         bootstrap.shutdown()
         assert bootstrap.container.has(SystemConfig) is False
 
-    def test_configure_is_noop(self, config_dir: Path, env_file: Path) -> None:
-        """configure 在 M3 阶段为空操作（日志已在 __init__ 中配置）。"""
+    def test_configure_wires_database_and_redis(self, config_dir: Path, env_file: Path) -> None:
+        """configure 装配数据库引擎、会话工厂与 Redis 客户端并注册到 DI（M4）。"""
         bootstrap = ApplicationBootstrap("development", config_dir, env_file)
-        # Should not raise
         bootstrap.configure()
+
+        engine = bootstrap.container.resolve("async_engine")
+        session_factory = bootstrap.container.resolve("session_factory")
+        redis = bootstrap.container.resolve("redis")
+
+        assert isinstance(engine, AsyncEngine)
+        assert isinstance(session_factory, async_sessionmaker)
+        assert isinstance(redis, Redis)
+
+        # shutdown 释放资源（引擎/Redis 均为延迟创建，无需真实服务）
+        bootstrap.shutdown()
+        assert bootstrap.container.has("async_engine") is False
+
+    def test_configure_is_idempotent(self, config_dir: Path, env_file: Path) -> None:
+        """configure 幂等：重复调用不重复创建资源（依据 ARCH-066 单例）。"""
+        bootstrap = ApplicationBootstrap("development", config_dir, env_file)
+        bootstrap.configure()
+        engine_first = bootstrap.container.resolve("async_engine")
+        bootstrap.configure()
+        engine_second = bootstrap.container.resolve("async_engine")
+        assert engine_first is engine_second
+        bootstrap.shutdown()
 
 
 class TestBootstrapLoggingIntegration:

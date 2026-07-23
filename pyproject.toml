@@ -13,6 +13,10 @@ dependencies = [
     "pydantic>=2.7.0",
     "pyyaml>=6.0",
     "python-dotenv>=1.0.0",
+    "sqlalchemy[asyncio]>=2.0.30",
+    "asyncpg>=0.29.0",
+    "redis>=5.0.0",
+    "alembic>=1.13.0",
 ]
 
 [project.optional-dependencies]
@@ -54,6 +58,10 @@ ignore = [
 [tool.ruff.lint.isort]
 known-first-party = ["xpr"]
 
+# Alembic env.py 必须在 import xpr 前操作 sys.path，E402 在此为合法模式
+[tool.ruff.lint.per-file-ignores]
+"alembic/env.py" = ["E402"]
+
 [tool.ruff.format]
 quote-style = "double"
 indent-style = "space"
@@ -88,6 +96,18 @@ ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
 module = "dotenv"
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = "asyncpg"
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = "alembic.*"
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = "redis.*"
 ignore_missing_imports = true
 
 # === pytest 配置 ===

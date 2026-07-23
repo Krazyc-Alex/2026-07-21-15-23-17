@@ -30,8 +30,11 @@ database:
   port: 5432
   name: "xpr"
   user: "xpr"
-  pool_size: 10
-  max_overflow: 20
+  pool_size: 5
+  max_overflow: 15
+  pool_timeout: 30
+  pool_recycle: 300
+  pool_pre_ping: true
   echo: false
 
 redis:
@@ -39,6 +42,10 @@ redis:
   port: 6379
   db: 0
   maxmemory: "256mb"
+  max_connections: 50
+  socket_timeout: 5.0
+  socket_connect_timeout: 5.0
+  health_check_interval: 30
 
 risk:
   max_position_size: 100

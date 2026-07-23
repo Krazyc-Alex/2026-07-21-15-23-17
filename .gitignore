@@ -39,6 +39,8 @@ env/
 .nox/
 .coverage
 .coverage.*
+coverage.json
+coverage.xml
 .cache
 htmlcov/
 .pytest_cache/

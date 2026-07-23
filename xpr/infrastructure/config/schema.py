@@ -83,7 +83,8 @@ class LoggingConfig(_BaseConfigModel):
 class DatabaseConfig(_BaseConfigModel):
     """PostgreSQL 数据库配置。
 
-    依据 TDS-174（连接池 min=5, max=20）。
+    依据 TDS-174（连接池 min=5, max=20）、DB-076（连接池健康检查间隔 300s）、
+    DB-127（生产环境 SSL/TLS 连接）。
 
     Attributes:
         host: 数据库主机。
@@ -91,8 +92,12 @@ class DatabaseConfig(_BaseConfigModel):
         name: 数据库名。
         user: 数据库用户。
         password: 数据库密码（SecretStr，日志中显示 **********）。
-        pool_size: 连接池最小连接数。
-        max_overflow: 连接池最大溢出连接数。
+        pool_size: 连接池最小连接数（min_size，依据 DB-076=5）。
+        max_overflow: 连接池最大溢出连接数（max_size - pool_size，依据 DB-076=15→max=20）。
+        pool_timeout: 从连接池获取连接的超时时间（秒，依据 DB-076=30）。
+        pool_recycle: 连接回收间隔（秒），防止长时间空闲连接失效（依据 DB-076=300）。
+        pool_pre_ping: 取出连接前执行轻量健康检查，检测失效连接。
+        ssl_mode: SSL 模式（生产必填 require，依据 DB-127），None 表示不强制。
         echo: 是否输出 SQL 日志（开发环境使用）。
     """
 
@@ -101,36 +106,58 @@ class DatabaseConfig(_BaseConfigModel):
     name: str = "xpr"
     user: str = "xpr"
     password: SecretStr
-    pool_size: int = Field(default=10, ge=1, le=100)
-    max_overflow: int = Field(default=20, ge=0, le=100)
+    pool_size: int = Field(default=5, ge=1, le=100)
+    max_overflow: int = Field(default=15, ge=0, le=100)
+    pool_timeout: int = Field(default=30, ge=1, le=300)
+    pool_recycle: int = Field(default=300, ge=0, le=86400)
+    pool_pre_ping: bool = True
+    ssl_mode: str | None = None
     echo: bool = False
 
     @property
     def url(self) -> str:
         """异步数据库连接 URL（含密码明文，禁止记录到日志）。"""
-        return (
-            f"postgresql+asyncpg://{self.user}:"
-            f"{self.password.get_secret_value()}"
-            f"@{self.host}:{self.port}/{self.name}"
-        )
+        return self._build_url()
 
     @property
     def url_masked(self) -> str:
         """脱敏的数据库连接 URL（可安全记录到日志）。"""
-        return f"postgresql+asyncpg://{self.user}:***@{self.host}:{self.port}/{self.name}"
+        base = f"postgresql+asyncpg://{self.user}:***@{self.host}:{self.port}/{self.name}"
+        return base + self._ssl_query
+
+    def _build_url(self) -> str:
+        """构造数据库连接 URL（含密码明文）。"""
+        base = (
+            f"postgresql+asyncpg://{self.user}:"
+            f"{self.password.get_secret_value()}"
+            f"@{self.host}:{self.port}/{self.name}"
+        )
+        return base + self._ssl_query
+
+    @property
+    def _ssl_query(self) -> str:
+        """SSL 查询参数片段（依据 DB-127）。"""
+        if self.ssl_mode:
+            return f"?ssl=require&sslmode={self.ssl_mode}"
+        return ""
 
 
 class RedisConfig(_BaseConfigModel):
     """Redis 缓存配置。
 
-    依据 TDS-025~028（Redis 用途）。
+    依据 TDS-025~028（Redis 用途）、DB-090~103（Redis 数据结构与连接管理）。
 
     Attributes:
         host: Redis 主机。
         port: Redis 端口。
         db: Redis 数据库编号。
-        password: Redis 密码（None 表示无密码）。
+        password: Redis 密码（None 表示无密码，依据 TDS-133 脱敏）。
         maxmemory: Redis 最大内存。
+        max_connections: 连接池最大连接数（依据 DB-098 连接复用）。
+        socket_timeout: Socket 读写超时（秒）。
+        socket_connect_timeout: Socket 连接超时（秒）。
+        health_check_interval: 连接健康检查间隔（秒，依据 DB-100 锁续期/连接有效性）。
+        decode_responses: 是否自动解码响应为 str（True 便于 JSON 序列化）。
     """
 
     host: str = "localhost"
@@ -138,6 +165,11 @@ class RedisConfig(_BaseConfigModel):
     db: int = Field(default=0, ge=0, le=15)
     password: SecretStr | None = None
     maxmemory: str = "256mb"
+    max_connections: int = Field(default=50, ge=1, le=1000)
+    socket_timeout: float = Field(default=5.0, gt=0, le=60)
+    socket_connect_timeout: float = Field(default=5.0, gt=0, le=60)
+    health_check_interval: int = Field(default=30, ge=1, le=300)
+    decode_responses: bool = True
 
 
 class OKXConfig(_BaseConfigModel):

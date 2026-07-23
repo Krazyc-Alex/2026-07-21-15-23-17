@@ -176,8 +176,12 @@ class TestDatabaseConfig:
         assert config.port == 5432
         assert config.name == "xpr"
         assert config.user == "xpr"
-        assert config.pool_size == 10
-        assert config.max_overflow == 20
+        assert config.pool_size == 5
+        assert config.max_overflow == 15
+        assert config.pool_timeout == 30
+        assert config.pool_recycle == 300
+        assert config.pool_pre_ping is True
+        assert config.ssl_mode is None
         assert config.echo is False
 
     def test_password_is_secret_str(self) -> None:
@@ -222,6 +226,39 @@ class TestDatabaseConfig:
         assert "***" in masked
         assert "pass123" not in masked
 
+    def test_url_with_ssl_mode(self) -> None:
+        """ssl_mode 注入到连接 URL 查询参数（依据 DB-127）。"""
+        config = DatabaseConfig(
+            host="dbhost",
+            name="xprdb",
+            user="xpru",
+            password=SecretStr("pass123"),
+            ssl_mode="require",
+        )
+        url = config.url
+        assert "ssl=require" in url
+        assert "sslmode=require" in url
+
+    def test_url_masked_with_ssl_mode(self) -> None:
+        """url_masked 在 SSL 模式下也隐藏密码。"""
+        config = DatabaseConfig(
+            host="dbhost",
+            name="xprdb",
+            user="xpru",
+            password=SecretStr("pass123"),
+            ssl_mode="require",
+        )
+        masked = config.url_masked
+        assert "pass123" not in masked
+        assert "***" in masked
+        assert "sslmode=require" in masked
+
+    def test_ssl_mode_default_none(self) -> None:
+        """默认 ssl_mode 为 None（不附加 SSL 查询参数）。"""
+        config = DatabaseConfig(password=SecretStr("pass123"))
+        assert config.ssl_mode is None
+        assert "ssl" not in config.url
+
     def test_port_out_of_range(self) -> None:
         """端口超出范围。"""
         with pytest.raises(ValidationError):
@@ -253,6 +290,11 @@ class TestRedisConfig:
         assert config.db == 0
         assert config.password is None
         assert config.maxmemory == "256mb"
+        assert config.max_connections == 50
+        assert config.socket_timeout == 5.0
+        assert config.socket_connect_timeout == 5.0
+        assert config.health_check_interval == 30
+        assert config.decode_responses is True
 
     def test_with_password(self) -> None:
         """带密码配置。"""

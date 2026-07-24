@@ -60,3 +60,21 @@ make dev-up
 ## 规范文档
 
 所有开发基于 `specs/` 目录下的 AI 开发规范（AI-DS）体系。唯一入口：`specs/XPR_MASTER_SPEC.md`。
+
+## 架构决策记录（ADR）
+
+`docs/adr/` 目录存放架构决策记录，领域模型冻结后新增 ADR 需经复审。
+
+- ADR-001 六边形架构（Hexagonal Architecture）
+- ADR-002 DDD 七限界上下文（shared / order / market / strategy / risk / account / fund_safety）
+- ADR-003 Result TypeAlias
+- ADR-004 DI Generic 注册
+- ADR-005 RuntimeMode 枚举
+- ADR-006 单向持仓模式（net position）
+- ADR-007 shared 边界（Shared Kernel）
+- ADR-008 时间表示（UTC / datetime）
+- ADR-009 DomainEvent `kw_only=True` 演进
+- ADR-010 模块级审查治理（Engineering Governance）
+- ADR-011 CDC Review 最终闸口
+- ADR-012 证据驱动重构（Evidence-driven Refactoring）
+- ADR-013 Risk / FundSafety 上下文边界（Domain Boundary）

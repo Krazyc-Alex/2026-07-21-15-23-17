@@ -112,7 +112,7 @@ ADR + Review Archive（记录"为什么"与"裁决"）
 ## 7. 当前进度
 
 ```
-shared(第1轮) → order(第2轮) → market(第3轮) → strategy(第4轮) → risk → account → fund_safety → M5 OKX Adapter
+shared(第1轮) → order(第2轮) → market(第3轮) → strategy(第4轮) → risk → account → fund_safety → ✅ Domain Frozen v1.0 → M5 OKX Adapter
 ```
 
 domain 全部稳定后，再进入 M5（首次真正连接外部世界；届时 Port / Domain API / Event / Repository 基本冻结，改 Domain 成本显著上升）。

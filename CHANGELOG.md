@@ -5,6 +5,24 @@
 
 每个 Milestone 完成时打 Git 标签 `vX.Y.0`。
 
+## [Domain Frozen v1.0] - 2026-07-24
+
+领域层（Domain）冻结里程碑。**Domain 从此由"可塑"转为"稳定契约"，M5 起适配器与用例在其上构建。**
+
+### Frozen
+- **七上下文模块审查全部通过（7/7，无 P0/P1）**：shared / order / market / strategy / risk / account / fund_safety。
+- **CDC Review（§9 五维）通过**：异常体系（31 类，0 孤儿）/ 事件体系（8 类 frozen+kw_only）/ VO 一致性 / Port 一致性 / 类型安全（domain 零 `Any`/`cast`/`# type: ignore`）全部一致。
+- **审查治理固化**：ADR-010（审查治理）/ ADR-011（CDC Review 闸口）/ ADR-012（证据驱动重构）/ ADR-013（Risk/FundSafety 边界）。
+
+### 未决项（冻结后处理，非阻塞）
+- P3 技术债：FS-2（`position_snapshot` 待 M9/M14 引入 shared 快照 Protocol）。
+- Observation：FS-1（保持 `SafetyCheckRule` async）/ FS-3（Context vs Rule 两层模型文档）/ FS-4（`APIAnomalyError` 保持 str）/ CDC-1a·CDC-3a（`shared/types.py:72` 裸 `ValueError`）/ CDC-2a（5 个前向声明事件待 M5/M9 emit）。
+- Won't Fix：FS-6（沿用 R-5/A-5 字符串金额约定）。
+- 详见 `docs/reviews/`（各轮报告 + `cdc-review.md`）与 `docs/adr/`。
+
+### Added (M1–M4 范围)
+- 见 [0.1.0] ~ [0.4.0]。
+
 ## [Unreleased]
 
 ### Added
@@ -70,6 +88,7 @@
   - pre-commit、CI 工作流、部署骨架。
 
 [0.4.0]: https://github.com/local/xpr/releases/tag/v0.4.0
+[Domain Frozen v1.0]: https://github.com/local/xpr/releases/tag/domain-frozen-v1.0
 [0.3.0]: https://github.com/local/xpr/releases/tag/v0.3.0
 [0.2.0]: https://github.com/local/xpr/releases/tag/v0.2.0
 [0.1.0]: https://github.com/local/xpr/releases/tag/v0.1.0

@@ -10,6 +10,7 @@ from decimal import Decimal
 import pytest
 
 from xpr.domain.shared.types import Interval, Price, Symbol, Timestamp
+from xpr.domain.strategy.exceptions import InvalidSignalError
 from xpr.domain.strategy.signal import Signal, SignalDirection
 
 
@@ -59,12 +60,12 @@ class TestSignal:
 
     def test_validate_fails_negative_strength(self) -> None:
         signal = self._make_signal(strength=Decimal("-0.1"))
-        with pytest.raises(ValueError, match="信号强度"):
+        with pytest.raises(InvalidSignalError, match="信号强度"):
             signal.validate()
 
     def test_validate_fails_over_one_strength(self) -> None:
         signal = self._make_signal(strength=Decimal("1.1"))
-        with pytest.raises(ValueError, match="信号强度"):
+        with pytest.raises(InvalidSignalError, match="信号强度"):
             signal.validate()
 
     def test_is_actionable_long_with_strength(self) -> None:

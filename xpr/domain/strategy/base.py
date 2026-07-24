@@ -21,7 +21,7 @@ class StrategyBase(ABC):
     """策略基类（满足 STRAT-010 纯领域逻辑）。
 
     所有策略继承此类，实现 on_signal 和 on_tick 方法。
-    on_market_event 提供统一的行情事件入口，默认委托到 on_tick。
+    on_market_event 提供统一的行情事件入口，M1 阶段默认返回 None（不委托具体处理），具体策略在 M11 实现时可覆盖。
 
     依据 STRAT-020：实现 on_signal 和 on_tick。
     依据 STRAT-021：on_signal 处理开仓决策，on_tick 处理持仓管理。
@@ -81,8 +81,8 @@ class StrategyBase(ABC):
     async def on_market_event(self, event: MarketEvent) -> OrderRequest | None:
         """统一行情事件入口。
 
-        默认实现：如果是 CANDLE_CLOSED 类型，委托到 on_tick。
-        子类可覆盖此方法处理 tick/orderbook/funding 等事件。
+        默认实现：M1 阶段直接返回 None，不进行委托处理。
+        子类/具体策略在 M11 实现时可覆盖此方法以委托到 on_tick 等方法。
 
         P0-008 修正：新增此方法作为统一扩展点。
         M1 阶段默认实现返回 None，具体策略在 M11 实现时可覆盖。

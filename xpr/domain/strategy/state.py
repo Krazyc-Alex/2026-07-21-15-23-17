@@ -14,14 +14,25 @@
 from __future__ import annotations
 
 from enum import Enum
+from typing import Protocol
 
 from xpr.domain.strategy.exceptions import InvalidStrategyStateError
+
+
+class _StrategyStateHolder(Protocol):
+    """策略状态持有者协议（结构类型）。
+
+    状态机 transition 仅需读写策略的 _state 属性。使用 Protocol 而非直接
+    依赖 StrategyBase，以避免 state ↔ base 之间的循环导入（S-2）。
+    """
+
+    _state: StrategyState
 
 
 class StrategyState(Enum):
     """策略状态。
 
-    依据 STRAT-040：策略状态机 6 态。
+    依据 STRAT-040：策略状态机 4 态。
 
     Attributes:
         WAIT_SIGNAL: 等待信号（空仓，监听行情）。
@@ -89,20 +100,20 @@ class StrategyStateMachine:
         allowed = self._TRANSITIONS.get(from_state, frozenset())
         return to_state in allowed
 
-    def transition(self, strategy: object, to_state: StrategyState) -> None:
+    def transition(self, strategy: _StrategyStateHolder, to_state: StrategyState) -> None:
         """执行状态转换。
 
         Args:
-            strategy: 策略实体（需有 _state 属性）。
+            strategy: 策略实体（需持有 _state 属性，满足 _StrategyStateHolder 协议）。
             to_state: 目标状态。
 
         Raises:
             InvalidStrategyStateError: 非法状态转换。
         """
-        from_state = strategy._state  # type: ignore[attr-defined]
+        from_state = strategy._state
         if not self.can_transition(from_state, to_state):
             raise InvalidStrategyStateError(from_state.value, to_state.value)
-        strategy._state = to_state  # type: ignore[attr-defined]
+        strategy._state = to_state
 
     def get_allowed_transitions(self, state: StrategyState) -> frozenset[StrategyState]:
         """获取当前状态的合法目标状态集合。"""

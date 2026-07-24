@@ -13,6 +13,7 @@ from decimal import Decimal
 from enum import Enum
 
 from xpr.domain.shared.types import Interval, Price, Symbol, Timestamp
+from xpr.domain.strategy.exceptions import InvalidSignalError
 
 
 class SignalDirection(Enum):
@@ -80,10 +81,10 @@ class Signal:
         """验证信号参数合法性。
 
         Raises:
-            ValueError: 参数不合法。
+            InvalidSignalError: 信号强度超出 0-1 范围。
         """
         if self.strength < 0 or self.strength > 1:
-            raise ValueError(f"信号强度必须在 0-1 范围内：{self.strength}")
+            raise InvalidSignalError(f"信号强度必须在 0-1 范围内：{self.strength}")
 
     @property
     def is_actionable(self) -> bool:

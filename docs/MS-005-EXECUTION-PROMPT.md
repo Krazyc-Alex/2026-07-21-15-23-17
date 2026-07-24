@@ -1,4 +1,4 @@
-# MS-005 Codex Execution Prompt v1.0
+# MS-005 WorkBuddy Execution Prompt v1.0
 # XPR 量化交易系统 — OKX 交易所适配器与执行层
 
 > **状态**：Approved with Contract Freeze Amendments（C1–C9 全过）
@@ -7,7 +7,7 @@
 >
 > **审批结论**：M5 Implementation Plan 方向正确，Adapter/Secret/Paper-first 边界符合 Domain Freeze v1.0 原则。批准进入编码阶段，但必须先落实 3 个 P1 修正案（Result 错误类型、MarketDataPort 拆分、WS 生命周期）+ 2 个 MAP-001 修订，并锁定 M5 Contract Freeze Checklist（C1–C9）。
 >
-> **本文件是 Codex/AI 的唯一执行指令**。禁止偏离本文件定义的修正方案和执行步骤。
+> **本文件是 WorkBuddy 的唯一执行指令**。禁止偏离本文件定义的修正方案和执行步骤。
 >
 > **前置条件**：`domain-frozen-v1.0` 已批准；本文件与 `M5_IMPLEMENTATION_PLAN.md`、`mapping/okx-domain-mapping.md` 共同构成 M5 施工依据。打 `m5-start-v1.0` 后方可开始。
 
@@ -38,7 +38,7 @@ docs/M5_IMPLEMENTATION_PLAN.md    ← 实施计划（C1–C9 冻结）
     ↓
 docs/mapping/okx-domain-mapping.md (MAP-001, Frozen)  ← DTO 映射唯一来源
     ↓
-本文件 (MS-005 Codex Execution Prompt v1.0)  ← 施工指令
+本文件 (MS-005 WorkBuddy Execution Prompt v1.0)  ← 施工指令
 ```
 
 ### 0.2 绝对禁止事项
@@ -432,7 +432,7 @@ Step 7: 集成测试（demo 冒烟）
 
 ## 10. 禁止行为清单（最终确认）
 
-Codex/AI 在执行本指令时，以下行为绝对禁止：
+WorkBuddy 在执行本指令时，以下行为绝对禁止：
 
 1. **禁止**创建本文件未定义的模块或文件（除测试）。
 2. **禁止**修改架构分层（domain/ports/use_cases/adapters/infrastructure/entry）。
@@ -450,4 +450,4 @@ Codex/AI 在执行本指令时，以下行为绝对禁止：
 
 ---
 
-*本文件是 MS-005 的唯一施工指令。Codex/AI 必须严格按本文件执行。M5 受 `domain-frozen-v1.0` 纪律约束。*
+*本文件是 MS-005 的唯一施工指令。WorkBuddy 必须严格按本文件执行。M5 受 `domain-frozen-v1.0` 纪律约束。*

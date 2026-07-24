@@ -1,4 +1,4 @@
-# MS-001 Codex Execution Prompt v1.0
+# MS-001 WorkBuddy Execution Prompt v1.0
 # XPR 量化交易系统 — Milestone 1 唯一施工指令
 
 > **状态**：Approved with P0 Corrections
@@ -7,7 +7,7 @@
 >
 > **审批结论**：MS-001 实施计划架构方向正确，DDD 分层合理，端口适配器模式符合长期演进。批准进入编码阶段，但必须先修正 8 个 P0 问题 + 3 个 P1 优化项。
 >
-> **本文件是 Codex/AI 的唯一执行指令**。禁止偏离本文件定义的修正方案和执行步骤。
+> **本文件是 WorkBuddy 的唯一执行指令**。禁止偏离本文件定义的修正方案和执行步骤。
 
 ---
 
@@ -30,7 +30,7 @@ specs/04_CODING_STANDARD.md       ← 编码规范
     ↓
 specs/16_MILESTONE.md (MS-001)    ← Milestone 定义
     ↓
-本文件 (MS-001 Codex Execution Prompt v1.0)  ← 施工指令
+本文件 (MS-001 WorkBuddy Execution Prompt v1.0)  ← 施工指令
 ```
 
 ### 0.2 绝对禁止事项
@@ -1331,7 +1331,7 @@ Step 7: 测试编写（~95 用例 + 新增 P0/P1 测试）
 
 ## 10. 禁止行为清单（最终确认）
 
-Codex/AI 在执行本指令时，以下行为绝对禁止：
+WorkBuddy 在执行本指令时，以下行为绝对禁止：
 
 1. **禁止**创建本文件未定义的模块或文件
 2. **禁止**修改架构分层（domain/ports/use_cases/adapters/infrastructure/entry）
@@ -1346,4 +1346,4 @@ Codex/AI 在执行本指令时，以下行为绝对禁止：
 
 ---
 
-*本文件是 MS-001 的唯一施工指令。Codex/AI 必须严格按本文件执行。*
+*本文件是 MS-001 的唯一施工指令。WorkBuddy 必须严格按本文件执行。*

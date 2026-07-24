@@ -13,8 +13,9 @@ M-9（未闭合 K 线不进信号）、C7（适配器异常边界）、C8（Resu
   收敛，禁止裸字符串分支（M-2 / CDC-4）。
 - 持仓方向由 ``pos`` 正负推导 → ``PositionSide.LONG/SHORT/NONE``；``posSide``（恒 ``net``）
   为账户模式标识，不参与方向映射（MAP-001 Issue 01 / M-8）。
-- ``confirm=0`` 的未闭合 K 线在映射层被过滤（抛 ``OKXInvalidResponseError``），
-  禁止进入信号引擎（MAP-001 Issue 02 / M-9）。
+- ``confirm=0`` 的未闭合 K 线在映射层被过滤（返回 ``None``，由调用方丢弃），
+  禁止进入信号引擎（MAP-001 Issue 02 / M-9）。未闭合属正常业务分支（实时展示/缓存），
+  非异常，不抛错、不打日志。
 - 任何结构非法（缺字段 / 非法数字 / 未知枚举）一律抛 ``OKXInvalidResponseError``
   （C7），并将领域构造可能抛出的领域异常转换为适配器异常，绝不向应用层泄漏领域异常。
 """
@@ -274,7 +275,7 @@ def okx_candle_channel_to_interval(channel: str) -> CandleInterval:
         raise OKXInvalidResponseError(f"不支持的 K 线周期：{bar!r}") from exc
 
 
-def okx_candle_to_domain(inst_id: str, channel: str, row: list[str]) -> Candle:
+def okx_candle_to_domain(inst_id: str, channel: str, row: list[str]) -> Candle | None:
     """OKX K 线行 → 领域 ``Candle``（MAP-001 §3.1）。
 
     OKX K 线数组格式：``[ts, o, h, l, c, vol, volCcy, volCcyQuote, confirm]``。
@@ -285,21 +286,21 @@ def okx_candle_to_domain(inst_id: str, channel: str, row: list[str]) -> Candle:
         row: 单根 K 线数据数组（全部字符串）。
 
     Returns:
-        闭合 K 线值对象。
+        闭合 K 线值对象；未闭合（``confirm!=1``）返回 ``None``，由调用方过滤，
+        禁止进入信号引擎（MAP-001 Issue 02 / M-9）。未闭合属正常业务分支，非异常。
 
     Raises:
-        OKXInvalidResponseError: 未闭合（``confirm!=1``，被过滤，M-9）、字段非法、
-            周期不支持或 OHLC 不变量违背（C7，包裹领域 ``InvalidCandleError``）。
+        OKXInvalidResponseError: 字段非法、周期不支持或 OHLC 不变量违背
+            （C7，包裹领域 ``InvalidCandleError``）。
     """
     if len(row) < 9:
         raise OKXInvalidResponseError(f"K 线数据列数不足，期望 ≥9，实际 {len(row)}")
 
-    # Issue 02 / M-9：未闭合 K 线在映射层过滤，禁止进入信号引擎。
+    # Issue 02 / M-9：未闭合 K 线在映射层过滤，返回 None 由调用方丢弃，
+    # 禁止进入信号引擎。未闭合属正常业务分支（实时展示/缓存），非异常、不打日志。
     confirm = row[8]
     if confirm != "1":
-        raise OKXInvalidResponseError(
-            f"未闭合 K 线（confirm={confirm!r}）已在映射层过滤，禁止进入信号引擎"
-        )
+        return None
 
     interval = okx_candle_channel_to_interval(channel)
     open_time = _parse_timestamp(row[0])

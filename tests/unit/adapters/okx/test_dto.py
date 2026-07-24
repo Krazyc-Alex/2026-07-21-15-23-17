@@ -229,10 +229,12 @@ class TestOkxCandleMapping:
         assert candle.volume == Quantity(Decimal("100"))
         assert candle.volume_quote == Decimal("55")
 
-    def test_unclosed_candle_filtered(self) -> None:
-        # Issue 02 / M-9：confirm=0 必须在映射层被过滤。
-        with pytest.raises(OKXInvalidResponseError):
+    def test_unclosed_candle_returns_none(self) -> None:
+        # Issue 02 / M-9：confirm=0 返回 None（正常业务分支，非异常，不抛错）。
+        assert (
             okx_candle_to_domain("XRP-USDT-SWAP", "candle15m", self._row(confirm="0"))
+            is None
+        )
 
     def test_invalid_channel_prefix_raises(self) -> None:
         with pytest.raises(OKXInvalidResponseError):

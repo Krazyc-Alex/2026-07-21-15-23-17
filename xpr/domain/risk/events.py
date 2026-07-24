@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from xpr.domain.risk.circuit_breaker import CircuitBreakerState
-from xpr.domain.risk.rules import RiskCheckResult
+from xpr.domain.risk.rules import RiskCheckResult, RiskCheckType
 from xpr.domain.shared.events import DomainEvent
 
 
@@ -27,8 +27,8 @@ class RiskCheckTriggered(DomainEvent):
         actual: 实际值。
     """
 
+    check_type: RiskCheckType
     check_id: str = ""
-    check_type: str = ""
     reason: str = ""
     threshold: str = ""
     actual: str = ""
@@ -45,7 +45,7 @@ class RiskCheckTriggered(DomainEvent):
         """
         return cls(
             check_id=result.check_id,
-            check_type=result.check_type.value,
+            check_type=result.check_type,
             reason=result.reason,
             threshold=result.threshold,
             actual=result.actual,

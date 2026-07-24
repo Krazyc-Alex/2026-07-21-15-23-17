@@ -23,7 +23,7 @@ class CircuitBreakerState(Enum):
     Attributes:
         NORMAL: 正常运行，风控检查通过。
         TRIPPED: 熔断触发，禁止开新仓，只允许平仓。
-        RECOVERING: 恢复中，观察期，允许有限操作。
+        RECOVERING: 恢复观察期，禁止开新仓，仅允许平仓与确认恢复。
         EMERGENCY_STOP: 紧急停止，所有仓位平仓，系统暂停。
     """
 
@@ -78,8 +78,10 @@ class CircuitBreaker:
     def trip(self, reason: str, timestamp: Timestamp) -> None:
         """触发熔断。
 
-        从 NORMAL 或 RECOVERING 状态切换到 TRIPPED。
-        禁止从 EMERGENCY_STOP 状态触发（已为最高级）。
+        切换（或保持）为 TRIPPED 状态。
+        若当前为 EMERGENCY_STOP 则忽略（已为最高级）。
+        若已处于 TRIPPED 再次触发，会重新计数并刷新 trip_timestamp
+        （即重置冷却计时，而非幂等无操作）。
 
         Args:
             reason: 触发原因。

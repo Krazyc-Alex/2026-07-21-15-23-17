@@ -12,6 +12,7 @@ from xpr.domain.risk.events import (
     EmergencyStopTriggered,
     RiskCheckTriggered,
 )
+from xpr.domain.risk.rules import RiskCheckType
 from xpr.domain.shared.events import DomainEvent
 
 
@@ -19,11 +20,11 @@ class TestRiskCheckTriggered:
     """RiskCheckTriggered 事件测试。"""
 
     def test_inherits_domain_event(self) -> None:
-        event = RiskCheckTriggered()
+        event = RiskCheckTriggered(check_type=RiskCheckType.BALANCE_CHECK)
         assert isinstance(event, DomainEvent)
 
     def test_auto_event_id(self) -> None:
-        event = RiskCheckTriggered()
+        event = RiskCheckTriggered(check_type=RiskCheckType.BALANCE_CHECK)
         assert isinstance(event.event_id, UUID)
 
 

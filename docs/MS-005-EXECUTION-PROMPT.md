@@ -231,7 +231,7 @@ xpr/entry/bootstrap.py           # configure() 注册 3 端口 + shutdown() 关�
 **操作**：
 1. 基于 `websockets`，公有频道 + 私有频道登录（`OKX-027`）。
 2. 实现 C9 状态机 `WSConnectionState` 与 `connect/authenticate/subscribe/stream_candles/disconnect/_reconnect`。
-3. `stream_candles()` 仅产出 `confirm=1`。
+3. `stream_candles()` 仅产出 `confirm=1`；`confirm=0` 由 `dto.okx_candle_to_domain()` 返回 `None`，必须在 Adapter 内过滤，禁止 `AsyncIterator[Candle | None]` 跨端口边界（AC10-ADD）。
 4. 心跳 30s 无 pong → `RECONNECTING` → 指数退避 → 恢复订阅 + 重新登录 + REST 对账。
 5. 序号/时间戳连续性校验，缺口触发 REST 补单。
 
@@ -317,6 +317,7 @@ pytest -m "unit and not slow" --cov=xpr --cov-report=term-missing --cov-fail-und
 | AC8 | `Result[T, AdapterError]` 无 `str` | `grep "Result\[.*, str\]"` | 零匹配（C8） |
 | AC9 | `OKXAdapterError` 层次 + `retryable` | `test_errors.py` | 全绿（C7） |
 | AC10 | WS 状态机 + `disconnect()` 被 bootstrap 调用 | 单测 + bootstrap 单测 | 全绿（C9） |
+| AC10-ADD | `stream_candles()` 类型纯净：仅 `AsyncIterator[Candle]`；`None` 过滤在 Adapter 内，禁止跨端口边界 | 单测 + grep | 全绿（C9/Issue 02） |
 | AC11 | WS 重连+对账+补单 | `test_ws_client.py` + integration | 全绿（`OKX-160~177`） |
 | AC12 | Bootstrap 注册 + shutdown | 单测 | 全绿（`ARCH-066`） |
 | AC13 | paper demo 冒烟 | `pytest -m integration` | 全绿（`OKX-188`） |

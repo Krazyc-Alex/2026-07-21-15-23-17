@@ -225,7 +225,7 @@ DISCONNECTED
 async def connect(self) -> None: ...
 async def authenticate(self) -> None: ...        # 私有频道登录（OKX-027）
 async def subscribe(self, symbol, interval) -> None: ...
-def stream_candles(self) -> AsyncIterator[Candle]: ...   # 仅 confirm=1 闭合 K 线
+def stream_candles(self) -> AsyncIterator[Candle]: ...   # 仅 confirm=1 闭合 K 线；confirm=0 由 dto 返回 None，必须在本层丢弃，禁止向端口外透传 Candle | None（AC10-ADD）
 async def disconnect(self) -> None: ...          # 幂等关闭，bootstrap.shutdown() 调用
 async def _reconnect(self) -> None: ...          # 指数退避，恢复订阅 + 重新登录 + REST 对账
 ```
@@ -573,6 +573,7 @@ def build_okx_adapters(config: OKXConfig, secrets: SecretProvider,
 | AC8 | `Result[T, AdapterError]` 形态，无 `str` 错误 | `pytest` + `grep -n "Result\[.*, str\]" xpr/adapters` 零匹配 | C8 |
 | AC9 | `OKXAdapterError` 层次 + `retryable` 字段 | `pytest test_errors.py` | C7 |
 | AC10 | WS 生命周期状态机 + `disconnect()` 被 bootstrap 调用 | 单测状态机 + bootstrap 单测 | C9 |
+| AC10-ADD | `stream_candles()` 类型纯净性：`MarketDataPort` 仅产出 `AsyncIterator[Candle]`；`dto.okx_candle_to_domain()` 对 `confirm=0` 返回的 `None` **必须在 `OKXMarketDataAdapter` / `OKXWebSocketClient` 内过滤**，禁止 `AsyncIterator[Candle | None]` 或 `Candle | None` 跨越端口边界进入 use-case / domain | 单测断言生成器不产出 `None` + `grep "AsyncIterator\[Candle \| None\]"` 零匹配 | C9 + Issue 02 |
 | AC11 | WS 重连+对账+补单全链路 | `pytest test_ws_client.py` + integration | `OKX-160~177` |
 | AC12 | Bootstrap 按 mode 注册端口 + shutdown 关闭 | 单测 factory + bootstrap | `ARCH-066` |
 | AC13 | paper 模式 demo 冒烟通过 | `pytest -m integration`（demo 凭证） | `OKX-188` |

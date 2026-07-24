@@ -28,6 +28,7 @@
 ### Added
 - `docs/adr/` 架构决策记录（ADR-001~006）。
 - `CHANGELOG.md` 建立。
+- **M5 Contract Refinement（2026-07-24）**：新增验收条款 **AC10-ADD**——`MarketDataPort.stream_candles()` 必须保持 `AsyncIterator[Candle]`；`confirm=0` 由 `dto.okx_candle_to_domain()` 返回 `None`，须在 `OKXMarketDataAdapter` / `OKXWebSocketClient` 内过滤，**禁止 `None`（`Candle | None` / `AsyncIterator[Candle | None]`）跨越端口边界**进入 use-case / domain（C9 + Issue 02）。属证据驱动重构（ADR-012），用户终审要求，锁定 Step 4 实现纪律。
 
 ### Changed
 - 清理工作树缓存目录（`.ruff_cache`/`.mypy_cache`/`.pytest_cache`/`.import_linter_cache`），

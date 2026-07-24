@@ -16,7 +16,8 @@
 | [ADR-008](ADR-008-time-representation.md) | 时间表示的规范 | Accepted | 2026-07-24 |
 | [ADR-009](ADR-009-domainevent-kw-only.md) | DomainEvent 演进为 kw_only=True | Accepted | 2026-07-24 |
 | [ADR-010](ADR-010-review-governance.md) | 模块级审查治理流程（Cost/Risk/轮次约束） | Accepted | 2026-07-24 |
-| [ADR-011](ADR-011-cdc-review-gate.md) | Domain Freeze 前新增 CDC Review 最终闸口 | Accepted | 2026-07-24 |
+| [ADR-011](ADR-011-cdc-review-gate.md) | Domain Freeze 前新增 CDC Review 最终闸口 | Accepted | 2026-07-21-15-23-17 |
+| [ADR-012](ADR-012-evidence-driven-refactoring.md) | Evidence-driven Refactoring（证据驱动重构） | Accepted | 2026-07-24 |
 
 ## 规则
 

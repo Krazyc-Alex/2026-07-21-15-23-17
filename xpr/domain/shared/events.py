@@ -16,6 +16,14 @@ DomainEvent 使用 UUID 自动生成 event_id 和 UTC 时间戳 occurred_at，
         client_order_id: ClientOrderId = ClientOrderId("")
         symbol: Symbol = Symbol("")
         side: OrderSide = OrderSide.BUY
+
+kw_only 演进（ADR-009）：
+    基类使用 kw_only=True，使其字段成为 keyword-only，不参与子类字段的
+    位置顺序检查。因此子类可以自由添加**无默认值**的必填字段
+    （例如 M7 的 CandleClosedEvent.candle: Candle），不会触发
+    "non-default argument follows default argument" 错误。
+    这是 Shared Kernel 的一次性演进，替代了让每个 payload 字段被迫携带
+    人造默认值（如 Symbol("")）的旧模式。
 """
 
 from __future__ import annotations
@@ -25,12 +33,16 @@ from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class DomainEvent:
     """所有领域事件的基类。
 
     领域事件是已发生的事实，不可变。event_id 和 occurred_at 自动生成，
     子类无需手动设置。
+
+    使用 kw_only=True：所有字段为 keyword-only，解除子类"必填字段必须
+    在默认值字段之前"的约束，支持子类添加无默认值的 payload 字段
+    （ADR-009，方案 B）。
 
     Attributes:
         event_id: 事件唯一标识（UUID，自动生成）。

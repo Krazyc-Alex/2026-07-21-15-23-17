@@ -12,7 +12,7 @@ from collections.abc import AsyncIterator
 from xpr.domain.market.candle import Candle, CandleInterval
 from xpr.domain.market.orderbook import OrderBook
 from xpr.domain.market.tick import Tick
-from xpr.domain.shared.types import Interval, Symbol, Timestamp
+from xpr.domain.shared.types import Symbol, Timestamp
 
 
 class MarketDataPort(ABC):
@@ -25,23 +25,23 @@ class MarketDataPort(ABC):
     """
 
     @abstractmethod
-    async def subscribe_candles(self, symbol: Symbol, interval: Interval) -> None:
+    async def subscribe_candles(self, symbol: Symbol, interval: CandleInterval) -> None:
         """订阅 K 线推送。
 
         订阅后，每当 K 线闭合时通过 stream_candles 推送。
 
         Args:
             symbol: 交易对。
-            interval: K 线周期。
+            interval: K 线周期（枚举，M-9 端口周期类型统一为 CandleInterval）。
         """
 
     @abstractmethod
-    async def unsubscribe_candles(self, symbol: Symbol, interval: Interval) -> None:
+    async def unsubscribe_candles(self, symbol: Symbol, interval: CandleInterval) -> None:
         """取消订阅 K 线推送。
 
         Args:
             symbol: 交易对。
-            interval: K 线周期。
+            interval: K 线周期（枚举，M-9 端口周期类型统一为 CandleInterval）。
         """
 
     @abstractmethod

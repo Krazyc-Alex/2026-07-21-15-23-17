@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from enum import Enum
 
+from xpr.domain.market.exceptions import InvalidCandleError, InvalidIntervalError
 from xpr.domain.shared.types import Interval, Price, Quantity, Symbol, Timestamp
 
 
@@ -43,17 +44,7 @@ class CandleInterval(Enum):
     @property
     def milliseconds(self) -> int:
         """周期的毫秒数。"""
-        mapping = {
-            CandleInterval.M1: 60_000,
-            CandleInterval.M5: 300_000,
-            CandleInterval.M15: 900_000,
-            CandleInterval.M30: 1_800_000,
-            CandleInterval.H1: 3_600_000,
-            CandleInterval.H4: 14_400_000,
-            CandleInterval.D1: 86_400_000,
-            CandleInterval.W1: 604_800_000,
-        }
-        return mapping[self]
+        return _INTERVAL_MS[self]
 
     @classmethod
     def from_string(cls, value: str) -> CandleInterval:
@@ -66,12 +57,25 @@ class CandleInterval(Enum):
             对应的 CandleInterval 枚举值。
 
         Raises:
-            ValueError: 不支持的周期字符串。
+            InvalidIntervalError: 不支持的周期字符串（领域异常，AI-031）。
         """
         for interval in cls:
             if interval.value == value:
                 return interval
-        raise ValueError(f"不支持的 K 线周期：{value}")
+        raise InvalidIntervalError(value)
+
+
+# 周期毫秒数查表（模块级常量，避免每次调用重建 dict）。
+_INTERVAL_MS: dict[CandleInterval, int] = {
+    CandleInterval.M1: 60_000,
+    CandleInterval.M5: 300_000,
+    CandleInterval.M15: 900_000,
+    CandleInterval.M30: 1_800_000,
+    CandleInterval.H1: 3_600_000,
+    CandleInterval.H4: 14_400_000,
+    CandleInterval.D1: 86_400_000,
+    CandleInterval.W1: 604_800_000,
+}
 
 
 @dataclass(frozen=True)
@@ -106,6 +110,49 @@ class Candle:
     close_price: Price
     volume: Quantity
     volume_quote: Decimal
+
+    def __post_init__(self) -> None:
+        """校验 K 线值对象不变量（M-2）。
+
+        值对象必须永远合法（DDD）。K 线的 OHLC 存在天然不变量，
+        任何数据源（交易所推送、DB 回读、回测 CSV）构造非法 K 线时
+        立即抛出领域异常，避免坏数据静默污染指标计算。
+
+        Raises:
+            InvalidCandleError: 违背任一 OHLC/时间/量的不变量。
+        """
+        if self.high_price < self.low_price:
+            raise InvalidCandleError(
+                "high < low",
+                detail=f"high={self.high_price}, low={self.low_price}",
+            )
+        if self.high_price < max(self.open_price, self.close_price):
+            raise InvalidCandleError(
+                "high < max(open, close)",
+                detail=(
+                    f"high={self.high_price}, open={self.open_price}, close={self.close_price}"
+                ),
+            )
+        if self.low_price > min(self.open_price, self.close_price):
+            raise InvalidCandleError(
+                "low > min(open, close)",
+                detail=(f"low={self.low_price}, open={self.open_price}, close={self.close_price}"),
+            )
+        if self.close_time <= self.open_time:
+            raise InvalidCandleError(
+                "close_time <= open_time",
+                detail=f"open_time={self.open_time}, close_time={self.close_time}",
+            )
+        if self.volume < 0:
+            raise InvalidCandleError(
+                "volume < 0",
+                detail=f"volume={self.volume}",
+            )
+        if self.volume_quote < 0:
+            raise InvalidCandleError(
+                "volume_quote < 0",
+                detail=f"volume_quote={self.volume_quote}",
+            )
 
     @property
     def body_size(self) -> Decimal:

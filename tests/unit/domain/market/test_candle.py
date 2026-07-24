@@ -10,6 +10,7 @@ from decimal import Decimal
 import pytest
 
 from xpr.domain.market.candle import Candle, CandleInterval
+from xpr.domain.market.exceptions import InvalidCandleError, InvalidIntervalError
 from xpr.domain.shared.types import Price, Quantity, Symbol, Timestamp
 
 
@@ -33,8 +34,13 @@ class TestCandleInterval:
         assert CandleInterval.from_string("1H") == CandleInterval.H1
 
     def test_from_string_invalid(self) -> None:
-        with pytest.raises(ValueError, match="不支持的 K 线周期"):
+        with pytest.raises(InvalidIntervalError, match="不支持的 K 线周期"):
             CandleInterval.from_string("2m")
+
+    def test_from_string_invalid_carries_interval(self) -> None:
+        with pytest.raises(InvalidIntervalError) as exc_info:
+            CandleInterval.from_string("2m")
+        assert exc_info.value.interval == "2m"
 
 
 class TestCandle:
@@ -103,3 +109,62 @@ class TestCandle:
             raise AssertionError("应抛出 FrozenInstanceError")
         except AttributeError:
             pass
+
+
+class TestCandleInvariants:
+    """Candle 不变量校验测试（M-2）。"""
+
+    def _build(
+        self,
+        *,
+        open_price: str = "0.52",
+        high_price: str = "0.535",
+        low_price: str = "0.515",
+        close_price: str = "0.53",
+        open_time: int = 1700000000000,
+        close_time: int = 1700000900000,
+        volume: str = "1000",
+        volume_quote: str = "523.4",
+    ) -> Candle:
+        return Candle(
+            symbol=Symbol("XRP-USDT-SWAP"),
+            interval=CandleInterval.M15,
+            open_time=Timestamp(open_time),
+            close_time=Timestamp(close_time),
+            open_price=Price(Decimal(open_price)),
+            high_price=Price(Decimal(high_price)),
+            low_price=Price(Decimal(low_price)),
+            close_price=Price(Decimal(close_price)),
+            volume=Quantity(Decimal(volume)),
+            volume_quote=Decimal(volume_quote),
+        )
+
+    def test_valid_candle_ok(self) -> None:
+        # 合法 K 线不抛异常
+        self._build()
+
+    def test_high_below_low_rejected(self) -> None:
+        with pytest.raises(InvalidCandleError, match="high < low"):
+            self._build(
+                high_price="0.51", low_price="0.52", open_price="0.515", close_price="0.515"
+            )
+
+    def test_high_below_body_rejected(self) -> None:
+        with pytest.raises(InvalidCandleError, match=r"high < max\(open, close\)"):
+            self._build(open_price="0.52", close_price="0.54", high_price="0.53")
+
+    def test_low_above_body_rejected(self) -> None:
+        with pytest.raises(InvalidCandleError, match=r"low > min\(open, close\)"):
+            self._build(open_price="0.52", close_price="0.53", low_price="0.525")
+
+    def test_close_time_not_after_open_time_rejected(self) -> None:
+        with pytest.raises(InvalidCandleError, match="close_time <= open_time"):
+            self._build(open_time=1700000900000, close_time=1700000000000)
+
+    def test_negative_volume_rejected(self) -> None:
+        with pytest.raises(InvalidCandleError, match="volume < 0"):
+            self._build(volume="-1")
+
+    def test_negative_volume_quote_rejected(self) -> None:
+        with pytest.raises(InvalidCandleError, match="volume_quote < 0"):
+            self._build(volume_quote="-1")

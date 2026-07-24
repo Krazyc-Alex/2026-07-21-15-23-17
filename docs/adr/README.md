@@ -14,6 +14,7 @@
 | [ADR-006](ADR-006-net-position-mode.md) | 单向持仓模式（net mode） | Accepted | 2026-07-22 |
 | [ADR-007](ADR-007-shared-boundary.md) | shared 模块的边界规则 | Accepted | 2026-07-24 |
 | [ADR-008](ADR-008-time-representation.md) | 时间表示的规范 | Accepted | 2026-07-24 |
+| [ADR-009](ADR-009-domainevent-kw-only.md) | DomainEvent 演进为 kw_only=True | Accepted | 2026-07-24 |
 
 ## 规则
 

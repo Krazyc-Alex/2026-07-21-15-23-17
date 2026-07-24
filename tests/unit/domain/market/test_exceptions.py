@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from xpr.domain.market.exceptions import (
     CandleFormatError,
+    InvalidCandleError,
     InvalidIntervalError,
     MarketDataError,
     MarketDataTimeoutError,
@@ -40,6 +41,24 @@ class TestCandleFormatError:
 
     def test_inherits_market_data_error(self) -> None:
         err = CandleFormatError("data")
+        assert isinstance(err, MarketDataError)
+
+
+class TestInvalidCandleError:
+    """InvalidCandleError 测试（M-2）。"""
+
+    def test_creation(self) -> None:
+        err = InvalidCandleError("high < low", detail="high=1, low=2")
+        assert "K 线不变量违背" in err.message
+        assert err.reason == "high < low"
+        assert err.detail == "high=1, low=2"
+
+    def test_default_detail_empty(self) -> None:
+        err = InvalidCandleError("volume < 0")
+        assert err.detail == ""
+
+    def test_inherits_market_data_error(self) -> None:
+        err = InvalidCandleError("bad")
         assert isinstance(err, MarketDataError)
 
 

@@ -4,6 +4,7 @@
 异常层次：
     MarketDataError (base)
     ├── CandleFormatError        — K 线数据格式错误
+    ├── InvalidCandleError       — K 线不变量违背（OHLC 关系非法）
     ├── InvalidIntervalError     — 不支持的周期
     └── MarketDataTimeoutError   — 行情数据超时
 """
@@ -56,6 +57,28 @@ class CandleFormatError(MarketDataError):
             detail=f"raw_data={raw_data[:200]}",
         )
         self.raw_data = raw_data
+
+
+class InvalidCandleError(MarketDataError):
+    """K 线不变量违背异常。
+
+    K 线的 OHLC 关系不满足值对象不变量时抛出，例如：
+    high < max(open, close)、low > min(open, close)、
+    high < low、close_time <= open_time、volume < 0。
+    """
+
+    def __init__(self, reason: str, *, detail: str = "") -> None:
+        """初始化 K 线不变量违背异常。
+
+        Args:
+            reason: 违背的不变量描述。
+            detail: 详细信息（可选，用于日志记录）。
+        """
+        super().__init__(
+            f"K 线不变量违背：{reason}",
+            detail=detail,
+        )
+        self.reason = reason
 
 
 class InvalidIntervalError(MarketDataError):

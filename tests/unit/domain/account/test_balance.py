@@ -30,13 +30,13 @@ class TestBalance:
             timestamp=Timestamp(1700000000000),
         )
 
-    def test_has_sufficient_balance(self) -> None:
+    def test_has_available_balance(self) -> None:
         balance = self._make_balance(available=Decimal("100"))
-        assert balance.has_sufficient_balance is True
+        assert balance.has_available_balance is True
 
-    def test_no_sufficient_balance(self) -> None:
+    def test_no_available_balance(self) -> None:
         balance = self._make_balance(available=Decimal("0"))
-        assert balance.has_sufficient_balance is False
+        assert balance.has_available_balance is False
 
     def test_can_cover_margin_true(self) -> None:
         balance = self._make_balance(available=Decimal("500"))

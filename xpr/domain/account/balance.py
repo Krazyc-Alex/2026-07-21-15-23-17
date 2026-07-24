@@ -38,8 +38,12 @@ class Balance:
     timestamp: Timestamp = Timestamp(0)
 
     @property
-    def has_sufficient_balance(self) -> bool:
-        """是否有可用余额。"""
+    def has_available_balance(self) -> bool:
+        """是否有可用余额（available > 0）。
+
+        仅表达"可用余额是否大于 0"，不承载阈值语义。
+        真实的保证金充足性检查由 ``can_cover_margin`` 承担。
+        """
         return self.available > 0
 
     def can_cover_margin(self, required_margin: Decimal) -> bool:

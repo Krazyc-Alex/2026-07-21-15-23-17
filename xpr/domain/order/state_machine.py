@@ -20,6 +20,7 @@
 
 from __future__ import annotations
 
+from xpr.domain.order.entities import Order
 from xpr.domain.order.exceptions import OrderStateTransitionError
 from xpr.domain.order.value_objects import OrderStatus
 
@@ -79,22 +80,22 @@ class OrderStateMachine:
         allowed = self._TRANSITIONS.get(from_status, frozenset())
         return to_status in allowed
 
-    def transition(self, order: object, to_status: OrderStatus) -> None:
+    def transition(self, order: Order, to_status: OrderStatus) -> None:
         """执行状态转换。
 
         验证转换合法性后更新订单状态。
 
         Args:
-            order: 订单实体（需有 status 属性）。
+            order: 订单实体。
             to_status: 目标状态。
 
         Raises:
             OrderStateTransitionError: 非法状态转换。
         """
-        from_status = order.status  # type: ignore[attr-defined]
+        from_status = order.status
         if not self.can_transition(from_status, to_status):
             raise OrderStateTransitionError(from_status.value, to_status.value)
-        order.status = to_status  # type: ignore[attr-defined]
+        order.status = to_status
 
     def get_allowed_transitions(self, status: OrderStatus) -> frozenset[OrderStatus]:
         """获取当前状态的合法目标状态集合。

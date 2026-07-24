@@ -8,6 +8,7 @@ Fill 是不可变值对象，表示一次成交记录。
 
 from __future__ import annotations
 
+import uuid
 from dataclasses import dataclass, field
 from decimal import Decimal
 
@@ -116,7 +117,7 @@ class Order:
             新建的订单实体（状态为 PENDING）。
         """
         return cls(
-            client_order_id=request.client_order_id or ClientOrderId(""),
+            client_order_id=request.client_order_id or ClientOrderId(str(uuid.uuid4())),
             symbol=request.symbol,
             side=request.side,
             order_type=request.order_type,

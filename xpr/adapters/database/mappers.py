@@ -24,7 +24,7 @@ from xpr.adapters.database.models import (
     PositionModel,
     SignalModel,
 )
-from xpr.domain.account.position import Position, PositionSide
+from xpr.domain.account.position import Position
 from xpr.domain.market.candle import Candle, CandleInterval
 from xpr.domain.order.entities import Order
 from xpr.domain.order.value_objects import (
@@ -33,6 +33,7 @@ from xpr.domain.order.value_objects import (
     OrderStatus,
     OrderType,
 )
+from xpr.domain.shared.position_side import PositionSide
 from xpr.domain.shared.types import (
     ExchangeOrderId as ExchangeOrderIdType,
 )

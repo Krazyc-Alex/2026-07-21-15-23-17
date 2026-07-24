@@ -10,6 +10,7 @@ from decimal import Decimal
 import pytest
 
 from xpr.domain.account.position import PositionSide
+from xpr.domain.order.exceptions import InvalidOrderRequestError
 from xpr.domain.order.value_objects import (
     MarginMode,
     OrderRequest,
@@ -158,27 +159,27 @@ class TestOrderRequest:
 
     def test_validate_fails_zero_size(self) -> None:
         req = self._make_request(size=Quantity(Decimal("0")))
-        with pytest.raises(ValueError, match="下单数量必须为正数"):
+        with pytest.raises(InvalidOrderRequestError, match="下单数量必须为正数"):
             req.validate()
 
     def test_validate_fails_negative_size(self) -> None:
         req = self._make_request(size=Quantity(Decimal("-1")))
-        with pytest.raises(ValueError, match="下单数量必须为正数"):
+        with pytest.raises(InvalidOrderRequestError, match="下单数量必须为正数"):
             req.validate()
 
     def test_validate_fails_leverage_too_high(self) -> None:
         req = self._make_request(leverage=101)
-        with pytest.raises(ValueError, match="杠杆倍数"):
+        with pytest.raises(InvalidOrderRequestError, match="杠杆倍数"):
             req.validate()
 
     def test_validate_fails_leverage_too_low(self) -> None:
         req = self._make_request(leverage=0)
-        with pytest.raises(ValueError, match="杠杆倍数"):
+        with pytest.raises(InvalidOrderRequestError, match="杠杆倍数"):
             req.validate()
 
     def test_validate_fails_limit_without_price(self) -> None:
         req = self._make_request(price=None)
-        with pytest.raises(ValueError, match="必须指定价格"):
+        with pytest.raises(InvalidOrderRequestError, match="必须指定价格"):
             req.validate()
 
     def test_validate_fails_market_with_price(self) -> None:
@@ -187,7 +188,7 @@ class TestOrderRequest:
 
     def test_validate_fails_market_with_price_set(self) -> None:
         req = self._make_request(order_type=OrderType.MARKET, price=Price(Decimal("0.5")))
-        with pytest.raises(ValueError, match="市价单不应指定价格"):
+        with pytest.raises(InvalidOrderRequestError, match="市价单不应指定价格"):
             req.validate()
 
     def test_is_open_order(self) -> None:

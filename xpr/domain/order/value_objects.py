@@ -11,7 +11,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 
-from xpr.domain.account.position import PositionSide
+from xpr.domain.order.exceptions import InvalidOrderRequestError
+from xpr.domain.shared.position_side import PositionSide
 from xpr.domain.shared.types import ClientOrderId, Price, Quantity, Symbol
 
 __all__ = [
@@ -244,22 +245,22 @@ class OrderRequest:
         """验证下单请求参数完整性。
 
         Raises:
-            ValueError: 参数不合法。
+            InvalidOrderRequestError: 参数不合法。
         """
         if self.size <= 0:
-            raise ValueError(f"下单数量必须为正数：{self.size}")
+            raise InvalidOrderRequestError(f"下单数量必须为正数：{self.size}")
 
         if self.leverage < 1 or self.leverage > 100:
-            raise ValueError(f"杠杆倍数必须在 1-100 范围内：{self.leverage}")
+            raise InvalidOrderRequestError(f"杠杆倍数必须在 1-100 范围内：{self.leverage}")
 
         if self.order_type.requires_price and self.price is None:
-            raise ValueError(f"{self.order_type.value} 订单必须指定价格")
+            raise InvalidOrderRequestError(f"{self.order_type.value} 订单必须指定价格")
 
         if self.order_type.is_market and self.price is not None:
-            raise ValueError("市价单不应指定价格")
+            raise InvalidOrderRequestError("市价单不应指定价格")
 
         if self.reduce_only and self.position_side != PositionSide.NET:
-            raise ValueError("单向模式下 reduceOnly 时 position_side 必须为 NET")
+            raise InvalidOrderRequestError("单向模式下 reduceOnly 时 position_side 必须为 NET")
 
     @property
     def is_open_order(self) -> bool:

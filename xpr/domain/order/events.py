@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from decimal import Decimal
 
 from xpr.domain.order.value_objects import OrderSide, OrderStatus, OrderType
 from xpr.domain.shared.events import DomainEvent
@@ -40,7 +41,7 @@ class OrderSubmitted(DomainEvent):
     symbol: Symbol = Symbol("")
     side: OrderSide = OrderSide.BUY
     order_type: OrderType = OrderType.LIMIT
-    size: Quantity = Quantity(0)  # type: ignore[arg-type]
+    size: Quantity = Quantity(Decimal("0"))
     price: Price | None = None
 
 
@@ -64,8 +65,8 @@ class OrderFilled(DomainEvent):
     exchange_order_id: ExchangeOrderId = ExchangeOrderId("")
     symbol: Symbol = Symbol("")
     side: OrderSide = OrderSide.BUY
-    fill_price: Price = Price(0)  # type: ignore[arg-type]
-    fill_quantity: Quantity = Quantity(0)  # type: ignore[arg-type]
+    fill_price: Price = Price(Decimal("0"))
+    fill_quantity: Quantity = Quantity(Decimal("0"))
     status: OrderStatus = OrderStatus.PARTIALLY_FILLED
 
 
@@ -83,7 +84,7 @@ class OrderCancelled(DomainEvent):
     client_order_id: ClientOrderId = ClientOrderId("")
     exchange_order_id: ExchangeOrderId = ExchangeOrderId("")
     symbol: Symbol = Symbol("")
-    cancelled_size: Quantity = Quantity(0)  # type: ignore[arg-type]
+    cancelled_size: Quantity = Quantity(Decimal("0"))
 
 
 @dataclass(frozen=True)

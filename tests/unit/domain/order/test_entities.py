@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import uuid
 from decimal import Decimal
 
 from xpr.domain.order.entities import Fill, Order
@@ -65,7 +66,8 @@ class TestOrderCreation:
         order = Order.from_request(request)
 
         # Assert
-        assert order.client_order_id == ""
+        assert order.client_order_id  # 自动生成非空幂等键
+        uuid.UUID(order.client_order_id)  # 合法 UUID 字符串
         assert order.price is None
 
 

@@ -12,6 +12,7 @@ from xpr.domain.order.entities import Order
 from xpr.domain.order.value_objects import ClientOrderId, OrderRequest, OrderStatus
 from xpr.domain.shared.result import Result
 from xpr.domain.shared.types import ExchangeOrderId, Symbol
+from xpr.ports.errors import AdapterError
 
 
 class OrderPort(ABC):
@@ -25,7 +26,7 @@ class OrderPort(ABC):
     """
 
     @abstractmethod
-    async def place_order(self, request: OrderRequest) -> Result[Order, str]:
+    async def place_order(self, request: OrderRequest) -> Result[Order, AdapterError]:
         """提交订单到交易所。
 
         Args:
@@ -36,7 +37,7 @@ class OrderPort(ABC):
         """
 
     @abstractmethod
-    async def cancel_order(self, client_order_id: ClientOrderId) -> Result[Order, str]:
+    async def cancel_order(self, client_order_id: ClientOrderId) -> Result[Order, AdapterError]:
         """撤销订单。
 
         Args:
@@ -50,7 +51,7 @@ class OrderPort(ABC):
     async def get_order_status(
         self,
         client_order_id: ClientOrderId,
-    ) -> Result[OrderStatus, str]:
+    ) -> Result[OrderStatus, AdapterError]:
         """查询订单状态。
 
         Args:

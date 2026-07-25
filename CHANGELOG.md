@@ -29,6 +29,11 @@
 - `docs/adr/` 架构决策记录（ADR-001~006）。
 - `CHANGELOG.md` 建立。
 - **M5 Contract Refinement（2026-07-24）**：新增验收条款 **AC10-ADD**——`MarketDataPort.stream_candles()` 必须保持 `AsyncIterator[Candle]`；`confirm=0` 由 `dto.okx_candle_to_domain()` 返回 `None`，须在 `OKXMarketDataAdapter` / `OKXWebSocketClient` 内过滤，**禁止 `None`（`Candle | None` / `AsyncIterator[Candle | None]`）跨越端口边界**进入 use-case / domain（C9 + Issue 02）。属证据驱动重构（ADR-012），用户终审要求，锁定 Step 4 实现纪律。
+- **M5 Step 3（2026-07-26）**：`OKXRestClient`（`xpr/adapters/okx/rest_client.py`）实现 `OrderPort` + `AccountPort`，**不实现** `MarketDataPort`（C9/B15）。
+  - **C8 完成**：`OrderPort.place_order / cancel_order / get_order_status` 签名由 `Result[T, str]` 迁移至 `Result[T, AdapterError]`；`_request_json` 统一重试 / 错误分类核心；`OKXAdapterError` 不继承领域异常（C7）。
+  - 交易所错误经 `Result[T, AdapterError]` 向应用层传递；`AccountPort` 裸返回方法在 `Failure` 时抛 `OKXAdapterError`。
+  - 工具方法：`sync_time()`（GET `/public/time`）、`fetch_historical_candles()`（过滤 `confirm=0` 的 `None`，AC10-ADD）、`get_orderbook()`。
+  - 单测 `tests/unit/adapters/okx/test_rest_client.py`（22 例，全绿）；全量门禁 ruff 0 / mypy --strict 0(98 文件) / import-linter 4 KEPT / pytest 820 passed。
 
 ### Changed
 - 清理工作树缓存目录（`.ruff_cache`/`.mypy_cache`/`.pytest_cache`/`.import_linter_cache`），

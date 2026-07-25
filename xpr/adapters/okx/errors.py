@@ -117,3 +117,17 @@ class OKXUnknownError(OKXAdapterError):
 
     code = "OKX_UNKNOWN"
     retryable = False
+
+
+class OKXWebSocketError(OKXAdapterError):
+    """WebSocket 连接 / 协议层失败（OKX-160~177）。可指数退避重连（OKX-151/156）。"""
+
+    code = "OKX_WS"
+    retryable = True
+
+
+class OKXWebSocketStateError(OKXWebSocketError):
+    """WebSocket 生命周期状态机非法转换（C9）。不可重试，属适配层编程错误。"""
+
+    code = "OKX_WS_STATE"
+    retryable = False

@@ -278,7 +278,8 @@ def okx_candle_channel_to_interval(channel: str) -> CandleInterval:
 def okx_candle_to_domain(inst_id: str, channel: str, row: list[str]) -> Candle | None:
     """OKX K 线行 → 领域 ``Candle``（MAP-001 §3.1）。
 
-    OKX K 线数组格式：``[ts, o, h, l, c, vol, volCcy, volCcyQuote, confirm]``。
+    OKX K 线数组格式（REST 9 列 / WS 8 列，见下方逻辑）：
+    ``[ts, o, h, l, c, vol, volCcy(, volCcyQuote), confirm]``。
 
     Args:
         inst_id: 交易对（``arg.instId``）。
@@ -293,12 +294,20 @@ def okx_candle_to_domain(inst_id: str, channel: str, row: list[str]) -> Candle |
         OKXInvalidResponseError: 字段非法、周期不支持或 OHLC 不变量违背
             （C7，包裹领域 ``InvalidCandleError``）。
     """
-    if len(row) < 9:
-        raise OKXInvalidResponseError(f"K 线数据列数不足，期望 ≥9，实际 {len(row)}")
+    # OKX 两种 K 线格式兼容（C9 WS 接入）：
+    # - REST 9 列：[ts, o, h, l, c, vol, volCcy, volCcyQuote, confirm]
+    # - WS   8 列：[ts, o, h, l, c, vol, volCcy, confirm]
+    if len(row) == 8:
+        confirm = row[7]
+        volume_quote = row[6]
+    elif len(row) >= 9:
+        confirm = row[8]
+        volume_quote = row[7]
+    else:
+        raise OKXInvalidResponseError(f"K 线数据列数不足，期望 8 或 ≥9，实际 {len(row)}")
 
     # Issue 02 / M-9：未闭合 K 线在映射层过滤，返回 None 由调用方丢弃，
     # 禁止进入信号引擎。未闭合属正常业务分支（实时展示/缓存），非异常、不打日志。
-    confirm = row[8]
     if confirm != "1":
         return None
 
@@ -317,7 +326,7 @@ def okx_candle_to_domain(inst_id: str, channel: str, row: list[str]) -> Candle |
             low_price=Price(_parse_decimal(row[3], field="low")),
             close_price=Price(_parse_decimal(row[4], field="close")),
             volume=Quantity(_parse_decimal(row[5], field="volume")),
-            volume_quote=_parse_decimal(row[7], field="volume_quote"),
+            volume_quote=_parse_decimal(volume_quote, field="volume_quote"),
         )
     except InvalidCandleError as exc:
         raise OKXInvalidResponseError(f"K 线不变量违背：{exc.message}") from exc

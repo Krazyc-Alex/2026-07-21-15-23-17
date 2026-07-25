@@ -34,6 +34,15 @@
   - 交易所错误经 `Result[T, AdapterError]` 向应用层传递；`AccountPort` 裸返回方法在 `Failure` 时抛 `OKXAdapterError`。
   - 工具方法：`sync_time()`（GET `/public/time`）、`fetch_historical_candles()`（过滤 `confirm=0` 的 `None`，AC10-ADD）、`get_orderbook()`。
   - 单测 `tests/unit/adapters/okx/test_rest_client.py`（22 例，全绿）；全量门禁 ruff 0 / mypy --strict 0(98 文件) / import-linter 4 KEPT / pytest 820 passed。
+- **M5 Step 4（2026-07-24）**：`OKXWebSocketClient`（`xpr/adapters/okx/ws_client.py`）——C9 生命周期状态机 + 流式行情引擎。
+  - **C9 状态机（6 态）**：`WSConnectionState` = DISCONNECTED / CONNECTING / CONNECTED / SUBSCRIBED / STREAMING / RECONNECTING；单一 `_lifecycle` supervisor 任务拥有建连 / 读循环 / 重连；`disconnect()` 幂等关闭（由 `ApplicationBootstrap.shutdown()` 统一调用）。
+  - **AC10-ADD**：`stream_candles()` 严格产出 `AsyncIterator[Candle]`；`confirm=0` 未闭合 K 线由 `okx_candle_to_domain` 返回 `None`，**仅在读循环内过滤不入队**，绝不跨越端口边界（C9 + Issue 02）；状态切换随 `stream_candles()` 调用立即生效（STREAMING），不依赖生成器首次迭代。
+  - **双周期订阅**：`subscribe_candles` 为 fire-and-forget（OKX 语义），支持 15m + 1H 分别订阅；`unsubscribe_candles` 回到 CONNECTED。
+  - **心跳**：应用层周期 ping + 响应对端 ping/pong；`heartbeat_timeout` 内无消息判僵死并触发重连。
+  - **断线重连**：指数退避（上限 30s），重连后自动恢复既有订阅；次数耗尽置 `connect_failed_event` 并回到 DISCONNECTED。
+  - **C7 异常层次**：新增 `OKXWebSocketError`（可重试）/ `OKXWebSocketStateError`（状态机非法转换，不可重试），均继承自 `OKXAdapterError`，不继承领域异常。
+  - **dto.py WS 格式兼容**：`okx_candle_to_domain` 现支持 WS 8 列 `[ts,o,h,l,c,vol,volCcy,confirm]` 与 REST 9 列，原仅 9 列。
+  - 单测 `tests/unit/adapters/okx/test_ws_client.py`（12 例，全绿，覆盖状态机 / AC10-ADD 过滤 / 双周期 / ping-pong / 重连重订阅 / 幂等关闭 / 退订 / paper 鉴权空操作 / 凭证登录 / 心跳 / 重连耗尽放弃）；全量门禁 ruff 0 / mypy --strict 0(99 文件) / import-linter 4 KEPT / pytest 832 passed / 覆盖率 96%。
 
 ### Changed
 - 清理工作树缓存目录（`.ruff_cache`/`.mypy_cache`/`.pytest_cache`/`.import_linter_cache`），

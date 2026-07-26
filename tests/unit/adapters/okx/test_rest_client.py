@@ -26,6 +26,7 @@ from xpr.domain.account.balance import AccountSummary, Balance
 from xpr.domain.account.position import Position
 from xpr.domain.market.candle import Candle, CandleInterval
 from xpr.domain.market.orderbook import OrderBook
+from xpr.domain.market.tick import Tick
 from xpr.domain.order.entities import Order
 from xpr.domain.order.value_objects import (
     ClientOrderId,
@@ -439,6 +440,33 @@ class TestTimeAndMarketHelpers:
             assert isinstance(book, OrderBook)
             assert book.bids[0].price == Price(Decimal("0.5"))
             assert book.asks[0].price == Price(Decimal("0.6"))
+
+    async def test_get_ticker(self) -> None:
+        async def handler(request: web.Request) -> web.Response:
+            return web.json_response(
+                {
+                    "code": "0",
+                    "data": [
+                        {
+                            "instId": "XRP-USDT-SWAP",
+                            "last": "0.55",
+                            "lastSz": "10",
+                            "bidPx": "0.54",
+                            "askPx": "0.56",
+                            "bidSz": "20",
+                            "askSz": "15",
+                            "ts": "1700000000000",
+                        }
+                    ],
+                }
+            )
+
+        async with _client_for(handler) as client:
+            tick = await client.get_ticker("XRP-USDT-SWAP")
+            assert isinstance(tick, Tick)
+            assert tick.last_price == Price(Decimal("0.55"))
+            assert tick.bid_price == Price(Decimal("0.54"))
+            assert tick.ask_price == Price(Decimal("0.56"))
 
 
 async def _ok(request: web.Request) -> web.Response:

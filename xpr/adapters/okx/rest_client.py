@@ -37,6 +37,7 @@ from xpr.adapters.okx.dto import (
     okx_orderbook_to_domain,
     okx_position_to_domain,
     okx_state_to_status,
+    okx_tick_to_domain,
 )
 from xpr.adapters.okx.error_codes import classify
 from xpr.adapters.okx.errors import (
@@ -55,6 +56,7 @@ from xpr.domain.account.balance import AccountSummary, Balance
 from xpr.domain.account.position import Position
 from xpr.domain.market.candle import Candle, CandleInterval
 from xpr.domain.market.orderbook import OrderBook
+from xpr.domain.market.tick import Tick
 from xpr.domain.order.entities import Order
 from xpr.domain.order.value_objects import (
     ClientOrderId,
@@ -542,3 +544,26 @@ class OKXRestClient(OrderPort, AccountPort):
         return okx_orderbook_to_domain(
             inst_id, book.get("bids") or [], book.get("asks") or [], book.get("ts")
         )
+
+    async def get_ticker(self, inst_id: str) -> Tick:
+        """拉取最新成交快照（助手方法，供 MarketDataAdapter.get_latest_tick 委托）。
+
+        Args:
+            inst_id: 交易对。
+
+        Returns:
+            最新成交价快照值对象。
+
+        Raises:
+            OKXAdapterError: 请求失败或响应非法（缺数据 / 字段非法）。
+        """
+        params = {"instId": inst_id}
+        result = await self._request_json(
+            "GET", "/api/v5/market/tickers", params=params, endpoint_group="market"
+        )
+        if isinstance(result, Failure):
+            raise result.error
+        data_list = result.value.get("data") or []
+        if not data_list:
+            raise OKXInvalidResponseError("OKX 行情快照响应缺少 data")
+        return okx_tick_to_domain(inst_id, data_list[0])

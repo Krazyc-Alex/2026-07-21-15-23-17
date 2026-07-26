@@ -43,6 +43,14 @@
   - **C7 异常层次**：新增 `OKXWebSocketError`（可重试）/ `OKXWebSocketStateError`（状态机非法转换，不可重试），均继承自 `OKXAdapterError`，不继承领域异常。
   - **dto.py WS 格式兼容**：`okx_candle_to_domain` 现支持 WS 8 列 `[ts,o,h,l,c,vol,volCcy,confirm]` 与 REST 9 列，原仅 9 列。
   - 单测 `tests/unit/adapters/okx/test_ws_client.py`（12 例，全绿，覆盖状态机 / AC10-ADD 过滤 / 双周期 / ping-pong / 重连重订阅 / 幂等关闭 / 退订 / paper 鉴权空操作 / 凭证登录 / 心跳 / 重连耗尽放弃）；全量门禁 ruff 0 / mypy --strict 0(99 文件) / import-linter 4 KEPT / pytest 832 passed / 覆盖率 96%。
+- **M5 Step 4b（2026-07-26）**：`OKXMarketDataAdapter`（`xpr/adapters/okx/market_data.py`）——实现 `MarketDataPort`，组合 `OKXRestClient` + `OKXWebSocketClient`（C9）。
+  - **AC2 落实**：`MarketDataPort` 由独立 `OKXMarketDataAdapter` 实现（非 `OKXRestClient`，B15/C9），向应用层屏蔽 OKX 双传输栈（REST 拉取 + WS 推送）复杂度。
+  - **委托关系**：`subscribe_candles` / `unsubscribe_candles` / `stream_candles` 委托 `ws_client`；`fetch_historical_candles` / `get_latest_tick` / `get_orderbook` 委托 `rest_client` 助手方法。
+  - **AC10-ADD 纯净性**：`stream_candles()` 严格返回 `AsyncIterator[Candle]`；`confirm=0` 的 `None` 已在 `ws_client` 读循环与 `dto.okx_candle_to_domain` 内过滤，适配器层仅透传闭合 K 线；`grep "AsyncIterator\[Candle | None\]"` 零匹配。
+  - **`fetch_historical_candles(symbol, interval, start, end)`**：将端口 `[start, end]` 时间窗映射为 OKX `limit`（受单次上限 100 约束，OKX-127 分页为后续优化），委托 `rest_client` 后按窗口过滤并升序返回（OKX 默认降序）。
+  - **`get_latest_tick` / `get_orderbook`**：直接回退 `rest_client`（`ws_client` 未订阅 tickers/books 频道，Step 4 冻结，WS 缓存为后续增强）；任意获取失败按端口契约返回 `None`。
+  - **rest_client 补充**（`get_ticker` 助手方法，对齐 `get_orderbook`）：`OKXRestClient.get_ticker(inst_id) -> Tick` 经 `/api/v5/market/tickers` + `okx_tick_to_domain` 实现，供 `get_latest_tick` 回退；其余 `fetch_historical_candles` / `get_orderbook` 助手保持 Step 3 冻结形态。
+  - 单测 `tests/unit/adapters/okx/test_market_data.py`（9 例，AsyncMock 验证委托 + 窗口过滤/升序 + 失败返回 None + stream 类型纯净）+ `test_rest_client.py` 增 `get_ticker` 直测（1 例）；全量门禁 ruff 0 / mypy --strict 0(100 文件) / import-linter 4 KEPT / pytest 842 passed / 覆盖率 96%。
 
 ### Changed
 - 清理工作树缓存目录（`.ruff_cache`/`.mypy_cache`/`.pytest_cache`/`.import_linter_cache`），

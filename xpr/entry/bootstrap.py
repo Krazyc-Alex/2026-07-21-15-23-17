@@ -11,21 +11,30 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
+import aiohttp
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from xpr.adapters.database.engine import create_engine, dispose_engine
 from xpr.adapters.database.session import create_session_factory
+from xpr.adapters.okx.factory import build_okx_adapters
+from xpr.adapters.okx.ws_client import OKXWebSocketClient, WSConnectionState
 from xpr.adapters.redis.client import close_redis_client, create_redis_client
 from xpr.domain.shared.environment import RuntimeMode
 from xpr.infrastructure.config import ConfigLoader, SystemConfig
+from xpr.infrastructure.config.secrets import EnvSecretProvider
 from xpr.infrastructure.di.container import DIContainer
-from xpr.infrastructure.logging import LoggingConfigurator
+from xpr.infrastructure.logging import LoggingConfigurator, get_logger
+from xpr.ports.account_port import AccountPort
+from xpr.ports.market_data_port import MarketDataPort
+from xpr.ports.order_port import OrderPort
 
 # DI 注册键（字符串别名，避免泛型类型注册方差问题，依据 ARCH-066）
 _KEY_ASYNC_ENGINE = "async_engine"
 _KEY_SESSION_FACTORY = "session_factory"
 _KEY_REDIS = "redis"
+
+_logger = get_logger(__name__)
 
 # 环境名称 → 运行模式映射
 _ENVIRONMENT_MODE_MAP: dict[str, RuntimeMode] = {
@@ -106,6 +115,10 @@ class ApplicationBootstrap:
         self._session_factory: async_sessionmaker[AsyncSession] | None = None
         self._redis: Redis | None = None
 
+        # M5：OKX 适配器句柄（configure 中构建，shutdown 中统一释放，C9）
+        self._okx_ws: OKXWebSocketClient | None = None
+        self._okx_session: aiohttp.ClientSession | None = None
+
         # 依据 TDS-190~193：初始化日志系统
         LoggingConfigurator.configure(self._config.logging)
 
@@ -130,11 +143,10 @@ class ApplicationBootstrap:
         return self._container
 
     def configure(self) -> None:
-        """配置 DI 容器，注入端口实现。
+        """配置 DI 容器，注入同步安全的端口实现。
 
-        根据运行模式注入对应的适配器实现。
-        M4 阶段创建数据库引擎、会话工厂与 Redis 客户端并注册到 DI 容器；
-        端口实现在后续 Milestone 中注入（M5: OKX 适配器，M12: 回测适配器）。
+        M4 阶段创建数据库引擎、会话工厂与 Redis 客户端并注册到 DI 容器。
+        OKX 适配器（需事件循环）的装配在异步 ``start()`` 中完成（M5，C9）。
 
         幂等：重复调用不会重复创建资源（依据 ARCH-066 单例语义）。
         """
@@ -149,10 +161,34 @@ class ApplicationBootstrap:
         self._container.register(_KEY_SESSION_FACTORY, self._session_factory)
         self._container.register(_KEY_REDIS, self._redis)
 
+    async def start(self) -> None:
+        """装配 OKX 三端口适配器并注册到 DI 容器（M5，C9 组合根）。
+
+        必须在运行中的事件循环内调用：``OKXRestClient`` / ``OKXWebSocketClient``
+        共享的 ``aiohttp.ClientSession`` 在构造时需要活跃事件循环（aiohttp 约束），
+        故 OKX 装配与 DB/Redis（同步安全）分离到异步 ``start()``。
+
+        依据 C9：运行模式（由 entry 层 ``_environment_to_mode`` 设定）经工厂注入
+        对应适配器实现与 ``simulated`` 标志（LIVE→实盘 / 其余→模拟盘）。
+        幂等：重复调用不重复创建资源（依据 ARCH-066 单例语义）。
+        """
+        if self._container.has(OrderPort):
+            return
+
+        okx_config = self._config.okx
+        secrets = EnvSecretProvider()
+        adapters = build_okx_adapters(okx_config, secrets, self._mode)
+        self._okx_ws = adapters.ws
+        self._okx_session = adapters.session
+        self._container.register(OrderPort, adapters.order)
+        self._container.register(MarketDataPort, adapters.market)
+        self._container.register(AccountPort, adapters.account)
+
     async def _dispose_resources(self) -> None:
-        """释放数据库引擎与 Redis 客户端资源（异步）。
+        """释放数据库引擎、Redis 客户端与 OKX 适配器资源（异步）。
 
         仅释放已创建的资源；释放后将引用置空，保证幂等。
+        OKX WebSocket 与共享会话的关闭依据 C9 由入口层统一负责。
         """
         if self._engine is not None:
             await dispose_engine(self._engine)
@@ -161,6 +197,22 @@ class ApplicationBootstrap:
             await close_redis_client(self._redis)
             self._redis = None
         self._session_factory = None
+
+        # M5（C9）：统一关闭 WebSocket 并释放共享会话。
+        # 仅在已连接时调用 disconnect，避免跨事件循环 await 未绑定任务；
+        # 跨循环异常（shutdown 在独立事件循环中调用）记 warning，不阻断关闭。
+        if self._okx_ws is not None and self._okx_ws.state is not WSConnectionState.DISCONNECTED:
+            try:
+                await self._okx_ws.disconnect()
+            except RuntimeError as exc:
+                _logger.warning("okx ws 断开失败（可能跨事件循环）", error=str(exc))
+            self._okx_ws = None
+        if self._okx_session is not None:
+            try:
+                await self._okx_session.close()
+            except RuntimeError as exc:
+                _logger.warning("okx 会话关闭失败（可能跨事件循环）", error=str(exc))
+            self._okx_session = None
 
     def get_service(self, service_type: type) -> object | None:
         """获取已注册的服务。
@@ -178,11 +230,16 @@ class ApplicationBootstrap:
     def shutdown(self) -> None:
         """关闭系统，释放资源。
 
-        M4 阶段：若已创建数据库引擎 / Redis 客户端，先异步释放连接池资源，
+        M4 阶段：若已创建数据库引擎 / Redis 客户端，先异步释放连接池资源；
+        M5 阶段（C9）：若已创建 OKX 适配器，统一断开 WebSocket 并关闭共享会话。
         再关闭日志系统（QueueListener 停止 + handler 清理）并清空 DI 容器。
         保持同步签名以兼容现有调用方（依据 M3 测试契约）。
         """
-        if self._engine is not None or self._redis is not None:
+        if (
+            self._engine is not None
+            or self._redis is not None
+            or self._okx_session is not None
+        ):
             asyncio.run(self._dispose_resources())
         LoggingConfigurator.shutdown()
         self._container.clear()

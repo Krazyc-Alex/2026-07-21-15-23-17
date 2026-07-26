@@ -1,22 +1,30 @@
 """ApplicationBootstrap 测试。
 
 验证配置加载、DI 容器组装、环境模式映射、日志系统集成（M3），
-以及 M4 数据库引擎 / 会话工厂 / Redis 客户端的装配与释放。
+M4 数据库引擎 / 会话工厂 / Redis 客户端的装配与释放，
+以及 M5 OKX 三端口适配器注册与 C9 生命周期关闭。
 """
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
+from xpr.adapters.okx.market_data import OKXMarketDataAdapter
+from xpr.adapters.okx.ws_client import WSConnectionState
 from xpr.domain.shared.environment import RuntimeMode
 from xpr.entry.bootstrap import ApplicationBootstrap, _environment_to_mode
 from xpr.infrastructure.config import SystemConfig
 from xpr.infrastructure.di.container import DIContainer
 from xpr.infrastructure.logging.configurator import LoggingConfigurator
+from xpr.ports.account_port import AccountPort
+from xpr.ports.market_data_port import MarketDataPort
+from xpr.ports.order_port import OrderPort
 
 
 class TestEnvironmentToMode:
@@ -135,6 +143,84 @@ class TestApplicationBootstrap:
         engine_second = bootstrap.container.resolve("async_engine")
         assert engine_first is engine_second
         bootstrap.shutdown()
+
+    def test_start_registers_okx_ports(self, config_dir: Path, env_file: Path) -> None:
+        """start 注册 OKX 三端口适配器（M5，C9 组合根）。
+
+        start 为异步方法，必须在运行中的事件循环内调用；shutdown 为同步外部
+        API（依据 M3 契约），应在循环外调用。故整段逻辑放在单一 asyncio.run 内，
+        避免跨事件循环 close 真实 aiohttp 会话。
+        """
+
+        async def _run() -> None:
+            bootstrap = ApplicationBootstrap("paper", config_dir, env_file)
+            bootstrap.configure()
+            await bootstrap.start()
+
+            order = bootstrap.container.resolve(OrderPort)
+            market = bootstrap.container.resolve(MarketDataPort)
+            account = bootstrap.container.resolve(AccountPort)
+
+            assert isinstance(order, OrderPort)
+            assert isinstance(market, MarketDataPort)
+            assert isinstance(account, AccountPort)
+            # 行情端口是组合 rest + ws 的 OKXMarketDataAdapter（C9）。
+            assert isinstance(market, OKXMarketDataAdapter)
+
+            # 在循环内释放真实 aiohttp 会话（对应 shutdown 的异步部分）。
+            await bootstrap._dispose_resources()
+            bootstrap.container.clear()
+            assert bootstrap.container.has(OrderPort) is False
+
+        asyncio.run(_run())
+
+    def test_start_is_idempotent(self, config_dir: Path, env_file: Path) -> None:
+        """start 幂等：重复调用不重复创建资源（依据 ARCH-066 单例）。"""
+
+        async def _run() -> None:
+            bootstrap = ApplicationBootstrap("paper", config_dir, env_file)
+            bootstrap.configure()
+            await bootstrap.start()
+            order_first = bootstrap.container.resolve(OrderPort)
+            await bootstrap.start()
+            order_second = bootstrap.container.resolve(OrderPort)
+            assert order_first is order_second
+            await bootstrap._dispose_resources()
+            bootstrap.container.clear()
+
+        asyncio.run(_run())
+
+    async def test_dispose_disconnects_connected_ws(self, config_dir: Path, env_file: Path) -> None:
+        """_dispose_resources 对已连接的 ws 调用 disconnect 并关闭会话（C9）。"""
+        bootstrap = ApplicationBootstrap("paper", config_dir, env_file)
+        mock_ws = AsyncMock()
+        mock_ws.state = WSConnectionState.STREAMING
+        mock_session = AsyncMock()
+        bootstrap._okx_ws = mock_ws
+        bootstrap._okx_session = mock_session
+
+        await bootstrap._dispose_resources()
+
+        mock_ws.disconnect.assert_awaited_once()
+        mock_session.close.assert_awaited_once()
+        assert bootstrap._okx_ws is None
+        assert bootstrap._okx_session is None
+
+    async def test_dispose_skips_disconnect_when_disconnected(
+        self, config_dir: Path, env_file: Path
+    ) -> None:
+        """_dispose_resources 对未连接的 ws 跳过 disconnect（避免跨循环 await）。"""
+        bootstrap = ApplicationBootstrap("paper", config_dir, env_file)
+        mock_ws = AsyncMock()
+        mock_ws.state = WSConnectionState.DISCONNECTED
+        mock_session = AsyncMock()
+        bootstrap._okx_ws = mock_ws
+        bootstrap._okx_session = mock_session
+
+        await bootstrap._dispose_resources()
+
+        mock_ws.disconnect.assert_not_awaited()
+        mock_session.close.assert_awaited_once()
 
 
 class TestBootstrapLoggingIntegration:

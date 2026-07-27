@@ -79,7 +79,23 @@
   - **ADR-016** 新增（契约冻结阶段落位）：Runtime Mode Component Composition Gate（RuntimeMode 决定外部依赖装配；BACKTEST 禁止 compose live exchange adapters），与 ADR-005 / ADR-015 形成「定义 → 解析 → 装配」决策链。
   - 全量门禁 ruff 0 / mypy --strict 0(101 文件) / import-linter 4 KEPT / **pytest 875 passed**(+4) / 覆盖率 96% / AC3·AC5·AC6·AC10·AC11 全 PASS。
 
+- **M8 Step 8（2026-07-27）**：交易核心实现（Trading Core Implementation）——`TradingEngine` 应用服务闭环。
+  - **契约冻结**：`docs/M8_TRADING_CORE_CONTRACT.md`（架构复核 PASS，已打 `m8-start-v1.0`）。范围冻结 INCLUDES(I1–I7) / EXCLUDES(E1–E7)，明确不实现策略、不新增 StrategyPort、不改 Domain、不增 RuntimeMode 枚举、不实现回测撮合、不引入 Vault（依据 ADR-017 职责边界）。
+  - **冻结点**：**C1** `RiskGate.evaluate()` 返回类型保持 `Result[None, RiskCheckResult]`（不改为 `RiskCheckResult` 直返）；**C2** `AccountPort` 为持仓唯一真相源，`PositionTracker` 仅作投影（不反向写 AccountPort）；**C3** 允许最小内存 adapter（`InMemoryRiskAdapter` / `InMemoryRepositoryAdapter` / `InMemoryEventStoreAdapter` / `LoggingNotificationAdapter`）仅用于 paper/dev，**不得进入 LIVE 资金路径**。
+  - **Step 8.0（TECH-DEBT-008 修复）**：统一 OKX 凭证 env 命名为 `XPR_OKX__API_SECRET` / `XPR_OKX__API_PASSPHRASE`（signer 原误用 `XPR_OKX__SECRET_KEY` / `XPR_OKX__PASSPHRASE`）；`grep "XPR_OKX__SECRET_KEY|XPR_OKX__PASSPHRASE"` 源码归零（AC12），避免实盘签名找不到凭证。
+  - **Step 8.1 `OrderIntent`**（`order_intent.py`）：`OrderIntent.from_signal(signal, leverage, margin_mode, max_position_size, client_order_id)` 由 `Signal` 派生下单意图；`reduce_only` 由持仓方向推导（C2）。
+  - **Step 8.2 `RiskGate`**（`risk_gate.py`）：应用层风控编排器，`__init__(risk, fund_safety, rules)`，`async evaluate(intent, ctx) -> Result[None, RiskCheckResult]`；熔断优先（`CIRCUIT_BREAKER_CHECK_ID="circuit_breaker_not_normal"`），规则链顺序判定，`Failure` 带 `reason`；`RiskEvaluationContext` dataclass + `as_kwargs()`。
+  - **Step 8.3 `PositionTracker`**（`position_tracker.py`）：持仓生命周期投影（FLAT / OPEN / REDUCE），由 `OrderPlaced` / `PositionClosed` 事件驱动，仅读 `AccountPort` 真相（C2）。
+  - **Step 8.4 `TradingEngine` 主闭环**（`engine.py`）：`on_signal(Signal)` → `OrderIntent` → `RiskGate` → `OrderRequest`(`validate()`) → `OrderPort.place_order` → `PositionTracker` → `EventStore` + `Notification`；含熔断优先阻断、重复下单检测、规则失败拒单、`place_order` 异常不冒泡（`AdapterError` 类型化）、紧急停止（`trigger_emergency_stop` + `send_risk_alert` + `EmergencyStopTriggered`）。**规避 import-linter**：引擎仅依赖 domain + ports + stdlib `logging`，配置经应用层 `TradingEngineConfig`（仅依赖 `MarginMode`），不经 infrastructure。
+  - **Step 8.5 `TradingEvent` + 事件流**（`events.py`）：8 子类（`SignalReceived` / `OrderIntentCreated` / `RiskGateRejected` / `OrderPlaced` / `OrderRejected` / `PositionOpened` / `PositionClosed` / `EngineStopped`），经 `EventStorePort` 落库 + `NotificationPort` 推送；`TradingEvent` 暂留应用层（ADR-017 边界六）。
+  - **Step 8.6 Bootstrap 接线**（`entry/bootstrap.py`）：`PAPER` / `LIVE` 分支内注册 `RiskPort` + `RepositoryPort` + `EventStorePort` + `NotificationPort` + `FundSafetyContext` + `TradingEngine`（由 `TradingEngineConfig` 映射注入）；`BACKTEST` 已在上方 `return` 守卫（ADR-016 不变）。LIVE 暂用最小内存 adapter 占位并 `critical` 告警（C3 红线）。引擎仅构造不 `start`，paper_e2e 网络探针仍为空。
+  - **Step 8.8 全量门禁**：ruff 0 / mypy --strict 0(115 文件) / import-linter 4 KEPT / **pytest 913 passed**(+38) / 覆盖率 **96.13%**（M8 模块全 100%）/ AC9 Domain-diff 空 / AC10 StrategyPort=0 / AC12 凭证命名=0。
+  - **ADR-017** 新增：Trading Engine Responsibility Boundary（应用服务编排者；不拥有策略/行情/风控规则定义；不改 Domain；TradingEvent 暂留应用层），与 ADR-013 / ADR-016 形成 Risk→装配→职责决策链。
+
 ### Tech Debt (recorded)
+- **TECH-DEBT-008**（修复于 M8 Step 8.0）：OKX 凭证 env 命名漂移（`XPR_OKX__SECRET_KEY` / `XPR_OKX__PASSPHRASE` → `XPR_OKX__API_SECRET` / `XPR_OKX__API_PASSPHRASE`）已统一，源码 grep 归零（AC12）；实盘签名凭证查找恢复一致。
+- **TECH-DEBT-005**（部分落地于 M6 Step 6，沿用）：异步关闭 API `ApplicationBootstrap.shutdown_async()` 已存在；生产 CLI 与 Async Server 分流收口留待真实入口集成。
+- **TECH-DEBT-006 / TECH-DEBT-007**（记录于 M7，沿用不修）：见 M7 条目。
 - **TECH-DEBT-005**（部分落地于 M6 Step 6）：异步关闭 API 已引入 `ApplicationBootstrap.shutdown_async()`；同步 `shutdown()` 保留委托 `asyncio.run`。剩余：生产 CLI 与 Async Server 分流（CLI 走 `shutdown()`，FastAPI lifespan 等走 `await shutdown_async()`）待真实入口集成时收口；当前 `run()` 已在 Linux/Windows 双路径验证信号关闭。
 - **TECH-DEBT-006**（记录于 M7，本次不修）：`run()` 使用 `asyncio.new_event_loop()` 显式创建事件循环；未来 M15 CLI 扩展多子命令（`status`/`backtest`/`replay`/`migrate`）时建议迁移到统一 `asyncio.run()` 管理。
 - **TECH-DEBT-007**（记录于 M7，本次不修）：`_DEFAULT_CONFIG_DIR` 依赖 `Path(__file__).resolve().parents[3]` 的仓库目录结构；`pip install xpr` 为 wheel 后该路径可能失效，属部署阶段问题。

@@ -15,10 +15,7 @@ from uuid import uuid4
 from xpr.domain.fund_safety.safety_context import FundSafetyContext
 from xpr.domain.order.entities import Order
 from xpr.domain.order.exceptions import InvalidOrderRequestError
-from xpr.domain.order.value_objects import (
-    MarginMode,
-    OrderRequest,
-)
+from xpr.domain.order.value_objects import OrderRequest
 from xpr.domain.risk.events import EmergencyStopTriggered
 from xpr.domain.shared.events import DomainEvent
 from xpr.domain.shared.result import Failure
@@ -258,9 +255,6 @@ class TradingEngine:
 
     # --- 内部辅助 ---
 
-    def _margin_mode(self) -> MarginMode:
-        return self._config.margin_mode
-
     def _action_label(self, intent: OrderIntent) -> str:
         if intent.reduce_only:
             return "平多" if intent.side.is_sell else "平空"
@@ -282,8 +276,23 @@ class TradingEngine:
         )
 
     async def _build_risk_context(self, intent: OrderIntent) -> RiskEvaluationContext:
-        summary = await self._account.get_account_summary()
-        current = await self._account.get_position(intent.symbol)
+        try:
+            summary = await self._account.get_account_summary()
+            available_balance = summary.balance.available
+        except Exception as exc:
+            _logger.warning(
+                "账户摘要查询失败，风控上下文退化为零余额",
+                extra={"symbol": str(intent.symbol), "error": str(exc)},
+            )
+            available_balance = Decimal("0")
+        try:
+            current = await self._account.get_position(intent.symbol)
+        except Exception as exc:
+            _logger.warning(
+                "持仓查询失败，风控上下文退化为零持仓",
+                extra={"symbol": str(intent.symbol), "error": str(exc)},
+            )
+            current = None
         current_size = current.size if current is not None else Decimal("0")
         unrealized = current.unrealized_pnl if current is not None else Decimal("0")
         return RiskEvaluationContext(
@@ -292,7 +301,7 @@ class TradingEngine:
             size=intent.size,
             price=intent.price,
             leverage=intent.leverage,
-            available_balance=summary.balance.available,
+            available_balance=available_balance,
             current_position_size=current_size,
             unrealized_pnl=unrealized,
             max_position_size=Decimal(self._config.max_position_size),

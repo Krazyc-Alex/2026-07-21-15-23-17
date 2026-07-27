@@ -32,6 +32,9 @@ dev = [
 [tool.hatch.build.targets.wheel]
 packages = ["xpr"]
 
+[project.scripts]
+xpr = "xpr.entry.cli:main"
+
 # === Ruff 配置 ===
 [tool.ruff]
 target-version = "py312"

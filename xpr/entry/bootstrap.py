@@ -227,19 +227,25 @@ class ApplicationBootstrap:
             return self._container.resolve(service_type)
         return None
 
-    def shutdown(self) -> None:
-        """关闭系统，释放资源。
+    async def shutdown_async(self) -> None:
+        """异步关闭系统，释放资源（TECH-DEBT-005 显式 async API）。
 
-        M4 阶段：若已创建数据库引擎 / Redis 客户端，先异步释放连接池资源；
-        M5 阶段（C9）：若已创建 OKX 适配器，统一断开 WebSocket 并关闭共享会话。
-        再关闭日志系统（QueueListener 停止 + handler 清理）并清空 DI 容器。
-        保持同步签名以兼容现有调用方（依据 M3 测试契约）。
+        供 async 运行时（FastAPI lifespan / asyncio service / 信号处理器）直接 await。
+        释放顺序与 ``shutdown()`` 一致：DB 引擎 → Redis → WS 断开 + 会话关闭
+        （C9，ADR-014）→ 日志系统 → DI 容器清空。
         """
         if (
             self._engine is not None
             or self._redis is not None
             or self._okx_session is not None
         ):
-            asyncio.run(self._dispose_resources())
+            await self._dispose_resources()
         LoggingConfigurator.shutdown()
         self._container.clear()
+
+    def shutdown(self) -> None:
+        """同步关闭系统，释放资源（兼容 CLI / 旧调用方）。
+
+        委托 ``asyncio.run(shutdown_async())`` 保持同步签名（依据 M3 测试契约）。
+        """
+        asyncio.run(self.shutdown_async())

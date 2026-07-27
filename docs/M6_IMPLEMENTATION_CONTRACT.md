@@ -23,7 +23,7 @@
 
 | # | 交付物 | 说明 / 依据 |
 |---|--------|-------------|
-| S1 | **entrypoint 模块** `xpr/entry/cli.py`（`xpr run` 命令） | 解析运行模式、构造 `ApplicationBootstrap`、驱动 `configure()` + `await start()`、注册信号处理器、调用 `shutdown()`。依据 ARCH-064（入口层是唯一可 import 具体实现并装配的层）。 |
+| S1 | **entrypoint 模块** `xpr/entry/cli/`（CLI 入口包，`__init__.py`） | 解析运行模式、构造 `ApplicationBootstrap`、驱动 `configure()` + `await start()`、注册信号处理器、调用 `shutdown()`。依据 ARCH-064（入口层是唯一可 import 具体实现并装配的层）。注：填充原 M15 预留的 `cli` 包 stub，避免与 `cli.py` 同名模块冲突（见工作日志 2026-07-27）。 |
 | S2 | **运行模式解析** | 外部唯一旋钮 `XPR_RUNTIME_MODE` ∈ {`paper`, `live`, `backtest`}；解析为 `environment` ∈ {`paper`, `live`, `test`}（见 §5 映射表）。默认 `paper`（**绝不默认 `live`**）。 |
 | S3 | **Paper Safety Gate** | 见 §5。默认 paper；`live` 强制凭证 + 严格风控；缺失凭证对 paper/live 直接启动失败。 |
 | S4 | **`ApplicationBootstrap` 接线** | 复用已存在的 `bootstrap.py`（不重写）。entrypoint 仅调用：`__init__(environment, config_dir, env_file)` → `configure()` → `await start()` → 运行 → `shutdown()`。依据现有幂等守卫。 |
@@ -169,7 +169,7 @@ xpr run
 | AC2 | `XPR_RUNTIME_MODE=live` → `LIVE` + `simulated=0`；`backtest` → `BACKTEST` + `simulated=1` + environment=`test` | 单测：参数化三模式 |
 | AC3 | `paper`/`live` 缺 OKX 凭证 → 启动失败（`ConfigValidationError`/`ValueError`），不连实盘 | 单测：空凭证断言抛错 |
 | AC4 | `live` 启动需真实凭证且风控取 `live.yaml`（日亏≤2%、仓≤20） | 集成冒烟（Step 7），不在本契约 |
-| AC5 | adapters / entry 内 **无** `os.getenv("XPR_OKX__*")` 直接调用（仅经 `SecretProvider`） | grep 门禁：`grep -rn "os.getenv" xpr/adapters xpr/entry` 零匹配（测试与 ConfigLoader 例外） |
+| AC5 | adapters / entry 内 **无** 直接读取 OKX 密钥（`os.getenv("XPR_OKX__*")`）；`XPR_RUNTIME_MODE` 为 entry 层唯一允许的保留旋钮读取（非密钥，依据 loader `_RESERVED_ENV_VARS`） | grep 门禁：`grep -rnE 'os\.(getenv\|environ)' xpr/adapters xpr/entry \| grep -i XPR_OKX` 零匹配（`signer.py` 中 `OKX_*_ENV` 常量定义与文档文本除外；测试与 ConfigLoader 例外） |
 | AC6 | `SecretProvider` 由组合根（`ApplicationBootstrap.start()`）创建并注入工厂；`entry`/`bootstrap` 不允许绕过 `SecretProvider` 直接读密钥（与 grep 门禁 AC5 协同） | 单测：patch `EnvSecretProvider` 验证其被实例化并注入 `build_okx_adapters`；验证 adapters 内无 `os.getenv("XPR_OKX__*")` |
 | AC7 | 信号触发优雅关闭（C9）：Unix `loop.add_signal_handler(SIGINT/SIGTERM)`；Windows 回退 `signal.signal(SIGINT)`（CTRL_C_EVENT），经 `call_soon_threadsafe` 触发停止；可直接 `await bootstrap.shutdown_async()` | 单测：patch 信号注册 + 模拟 shutdown_async 被调用；Windows 回退路径单测覆盖 |
 | AC8 | import-linter 通过：`xpr/entry` 可 import `adapters`/`infrastructure`（ARCH-064 入口层豁免），但 `adapters` 不反向 import `entry` | `lint-imports` KEPT |

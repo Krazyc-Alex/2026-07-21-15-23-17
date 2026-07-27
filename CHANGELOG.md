@@ -59,8 +59,19 @@
   - **AC 校验**：`AC2` MarketDataPort 由独立 adapter 实现 ✅；`AC10-ADD` `grep "AsyncIterator\[Candle | None\]"` 零真实匹配（仅 ws_client docstring 注释声明禁令）✅；`AC14` Domain 零改动（本步仅新增 factory.py + 改 entry/bootstrap.py，未动 ws/rest/market_data/domain）✅。
   - 单测 `tests/unit/adapters/okx/test_factory.py`（8 例：返回类型 / simulated 派生 LIVE→0 PAPER→1 / 入参 config 不被 model_copy 污染 / ws 句柄存在）+ `test_bootstrap.py` 增（start 注册三 OKX 端口 / start 幂等 / _dispose 连接中 ws 调 disconnect(AsyncMock STREAMING) / 未连接 ws 跳过 disconnect）；全量门禁 ruff 0 / mypy --strict 0(101 文件) / import-linter 4 KEPT / pytest 852 passed / 覆盖率 96%。
 
+- **M6 Step 6（2026-07-27）**：配置接线（Configuration Wiring）——进程启动组合根。
+  - **契约冻结**：`docs/M6_IMPLEMENTATION_CONTRACT.md`（架构复核 PASS，已打 `m6-start-v1.0`）。范围冻结 INCLUDES(S1–S6) / EXCLUDES(E1–E5)，明确不引入 TradingMode 枚举、不改 OKXConfig 字段、不实现 VaultSecretProvider、不写 TradingEngine。
+  - **entrypoint 模块** `xpr/entry/cli/`（CLI 入口包 `__init__.py`，填充原 M15 预留 stub，避免与 `cli.py` 同名冲突）：`resolve_runtime_mode()` 解析唯一外部旋钮 `XPR_RUNTIME_MODE`（∈ {paper,live,backtest}）→ 环境名（paper/live/test）；默认 `paper`（**绝不 live**，ADR-015）。`main()` 经 argparse（`--config-dir`/`--env-file`）+ `XPR_RUNTIME_MODE` 构造 `ApplicationBootstrap` 并 `run()`（configure→start→优雅关闭）。
+  - **跨平台信号关闭（AC7）**：`install_signal_handlers()`——Unix `loop.add_signal_handler(SIGINT/SIGTERM)`；Windows 回退 `signal.signal(SIGINT)`（CTRL_C_EVENT），经 `loop.call_soon_threadsafe` 触发停止；主循环 `_serve_until_stop()` 收到停止事件后 `finally` 统一 `await bootstrap.shutdown_async()`（C9）。
+  - **`SecretProvider` 边界（AC6，采纳用户复核调整）**：`EnvSecretProvider` 由组合根 `ApplicationBootstrap.start()` 创建并注入 `build_okx_adapters` / `OKXSigner`，entry 层不绕过；grep 门禁确认 adapters/entry 无 `os.getenv("XPR_OKX__*")` 直接读取（signer 中 `OKX_*_ENV` 常量名是合规传递给 SecretProvider 的名称，非绕过）。
+  - **Paper Safety Gate（AC3，最高优先级）**：`XPR_RUNTIME_MODE` 未设→paper；`paper`/`live` 缺 OKX 凭证 → `ConfigValidationError` 启动失败（`SystemConfig.validate_credentials_for_environment`），绝不误连实盘。
+  - **ADR-015** 新增：Runtime Mode Resolution and Fail-Safe Paper Default（单一外部旋钮 / 失败安全默认 paper / backtest→test 映射 / simulated 由 RuntimeMode 派生 / 违反信号供 CDC 检测）。
+  - **TECH-DEBT-005 部分落地（Step 6.3）**：`ApplicationBootstrap` 新增 `async def shutdown_async()`（直接 `await self._dispose_resources()` + 关日志 + 清容器）；同步 `shutdown()` 委托 `asyncio.run(self.shutdown_async())` 保持 CLI 兼容。
+  - `pyproject.toml` 注册控制台入口 `[project.scripts] xpr = "xpr.entry.cli:main"`。
+  - 单测 `tests/unit/entry/test_cli.py`（19 例：解析器默认/映射/大小写/未知；main 接线 paper/live/backtest；Mode→RuntimeMode；Paper 缺凭证失败；SecretProvider 组合根注入；Unix/Windows 信号处理器；生命周期释放）；全量门禁 ruff 0 / mypy --strict 0(101 文件) / import-linter 4 KEPT / pytest **871 passed**(+19) / 覆盖率 96% / AC5 精确门禁 PASS。
+
 ### Tech Debt (recorded)
-- **TECH-DEBT-005**（不阻塞 Step 5，计划 Step 6/7 处理）：引入异步关闭生命周期 API。`ApplicationBootstrap.shutdown()` 当前为同步方法，内部 `asyncio.run(self._dispose_resources())`；当调用环境已存在事件循环（pytest-asyncio / Jupyter / FastAPI lifespan / asyncio service）时会抛 `RuntimeError: asyncio.run() cannot be called from a running event loop`（Step 5 测试已通过规避）。建议未来增加 `async def shutdown_async()`（直接 `await self._dispose_resources()`），保留同步 `shutdown()` 兼容 CLI 等无循环调用方；CLI 走 `shutdown()`，Async Server 走 `await shutdown_async()`。
+- **TECH-DEBT-005**（部分落地于 M6 Step 6）：异步关闭 API 已引入 `ApplicationBootstrap.shutdown_async()`；同步 `shutdown()` 保留委托 `asyncio.run`。剩余：生产 CLI 与 Async Server 分流（CLI 走 `shutdown()`，FastAPI lifespan 等走 `await shutdown_async()`）待真实入口集成时收口；当前 `run()` 已在 Linux/Windows 双路径验证信号关闭。
 
 ### Changed
 - 清理工作树缓存目录（`.ruff_cache`/`.mypy_cache`/`.pytest_cache`/`.import_linter_cache`），

@@ -17,9 +17,16 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from xpr.adapters.database.engine import create_engine, dispose_engine
 from xpr.adapters.database.session import create_session_factory
+from xpr.adapters.notification.logging_notification import LoggingNotificationAdapter
 from xpr.adapters.okx.factory import build_okx_adapters
 from xpr.adapters.okx.ws_client import OKXWebSocketClient, WSConnectionState
+from xpr.adapters.persistence.in_memory_event_store import InMemoryEventStoreAdapter
+from xpr.adapters.persistence.in_memory_repository import InMemoryRepositoryAdapter
 from xpr.adapters.redis.client import close_redis_client, create_redis_client
+from xpr.adapters.risk.in_memory_risk_adapter import InMemoryRiskAdapter
+from xpr.domain.fund_safety.safety_context import FundSafetyContext
+from xpr.domain.order.entities import Order
+from xpr.domain.order.value_objects import MarginMode
 from xpr.domain.shared.environment import RuntimeMode
 from xpr.infrastructure.config import ConfigLoader, SystemConfig
 from xpr.infrastructure.config.secrets import EnvSecretProvider
@@ -27,7 +34,14 @@ from xpr.infrastructure.di.container import DIContainer
 from xpr.infrastructure.logging import LoggingConfigurator, get_logger
 from xpr.ports.account_port import AccountPort
 from xpr.ports.market_data_port import MarketDataPort
+from xpr.ports.notification_port import NotificationPort
 from xpr.ports.order_port import OrderPort
+from xpr.ports.repository_port import EventStorePort, RepositoryPort
+from xpr.ports.risk_port import RiskPort
+from xpr.use_cases.trading.config import TradingEngineConfig
+from xpr.use_cases.trading.engine import TradingEngine
+from xpr.use_cases.trading.position_tracker import PositionTracker
+from xpr.use_cases.trading.risk_gate import RiskGate
 
 # DI 注册键（字符串别名，避免泛型类型注册方差问题，依据 ARCH-066）
 _KEY_ASYNC_ENGINE = "async_engine"
@@ -196,6 +210,48 @@ class ApplicationBootstrap:
         self._container.register(OrderPort, adapters.order)
         self._container.register(MarketDataPort, adapters.market)
         self._container.register(AccountPort, adapters.account)
+
+        # M8（8.6）：交易核心组合根 —— 仅 PAPER/LIVE（BACKTEST 已在上方 return，ADR-016）。
+        # 组合 RiskPort + TradingEngine（注入四端口 + 支撑端口 + FundSafetyContext +
+        # RiskGate + PositionTracker），形成 Signal->RiskGate->OrderIntent->Execution->Position 闭环。
+        # C3：最小内存 adapter 仅用于 paper/dev。LIVE 下为占位实现，生产级
+        # 风控/仓储/事件存储/通知 adapter 须在实盘前于 M14+ 接入（C3 红线：不得进入真实资金路径）。
+        risk_adapter = InMemoryRiskAdapter()
+        repository_adapter: RepositoryPort[Order] = InMemoryRepositoryAdapter[Order]()
+        event_store_adapter = InMemoryEventStoreAdapter()
+        notification_adapter = LoggingNotificationAdapter()
+        self._container.register(RiskPort, risk_adapter)
+        self._container.register(RepositoryPort, repository_adapter)
+        self._container.register(EventStorePort, event_store_adapter)
+        self._container.register(NotificationPort, notification_adapter)
+
+        fund_safety = FundSafetyContext()
+        engine_config = TradingEngineConfig(
+            leverage=self._config.trading.leverage,
+            margin_mode=MarginMode(self._config.trading.margin_mode),
+            max_position_size=self._config.risk.max_position_size,
+        )
+        risk_gate = RiskGate(risk=risk_adapter, fund_safety=fund_safety, rules=[])
+        position_tracker = PositionTracker()
+        engine = TradingEngine(
+            order=adapters.order,
+            market=adapters.market,
+            account=adapters.account,
+            risk=risk_adapter,
+            repository=repository_adapter,
+            notifier=notification_adapter,
+            event_store=event_store_adapter,
+            fund_safety=fund_safety,
+            config=engine_config,
+            risk_gate=risk_gate,
+            position_tracker=position_tracker,
+        )
+        self._container.register(TradingEngine, engine)
+        if self._mode is RuntimeMode.LIVE:
+            _logger.critical(
+                "LIVE 模式暂用最小内存 adapter 占位（C3 红线）："
+                "生产级 Risk/Repository/EventStore/Notification 实现须在实盘前接入"
+            )
 
     async def _dispose_resources(self) -> None:
         """释放数据库引擎、Redis 客户端与 OKX 适配器资源（异步）。

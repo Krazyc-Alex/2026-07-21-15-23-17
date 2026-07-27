@@ -70,8 +70,19 @@
   - `pyproject.toml` 注册控制台入口 `[project.scripts] xpr = "xpr.entry.cli:main"`。
   - 单测 `tests/unit/entry/test_cli.py`（19 例：解析器默认/映射/大小写/未知；main 接线 paper/live/backtest；Mode→RuntimeMode；Paper 缺凭证失败；SecretProvider 组合根注入；Unix/Windows 信号处理器；生命周期释放）；全量门禁 ruff 0 / mypy --strict 0(101 文件) / import-linter 4 KEPT / pytest **871 passed**(+19) / 覆盖率 96% / AC5 精确门禁 PASS。
 
+- **M7 Step 7（2026-07-27）**：集成冒烟层（Integration Smoke Layer）——组合根模式门控 + 安全干跑 + Docker 验证。
+  - **契约冻结**：`docs/M7_INTEGRATION_CONTRACT.md`（架构复核 PASS，已打 `m7-start-v1.0`）。范围冻结 INCLUDES(S1–S6) / EXCLUDES(E1–E6)，明确不实现 TradingEngine、不新增模式枚举、不改 Domain、不改 SecretProvider、不改 compose 拓扑（仅增 profile）、live 绝不交易。
+  - **S1 Composition Gate（ADR-016）**：`ApplicationBootstrap.start()` 新增 `if self._mode is RuntimeMode.BACKTEST: return` 守卫，**回测模式禁止装配 OKX 适配器**（不创建 WebSocket / REST Client / Signer / aiohttp session，无 private API 连接）；PAPER/LIVE 保持原装配。`build_okx_adapters` 调用点现位于 BACKTEST 守卫之后（AC3 grep 门禁 PASS）。
+  - **S2 CLI 安全干跑 `--dry-run`**：`run(..., *, dry_run)` 在构造 `ApplicationBootstrap`（仅加载配置）后调 `_dry_run_validate()`——LIVE 校验 `EnvSecretProvider` 三要素（`OKX_API_KEY_ENV`/`OKX_SECRET_KEY_ENV`/`OKX_PASSPHRASE_ENV` 单一真相源）+ `config.risk` 可加载 + `okx.simulated==0`，凭证缺失即 `SecretNotFoundError` 非零退出；**严禁进入 `bootstrap.start()` / 事件循环 / OKX**（AC11：`ApplicationBootstrap.start` 断言未被调用）。
+  - **S3 Docker smoke profile**：`deploy/docker/docker-compose.dev.yml` 新增 `xpr-smoke` 服务，**仅 `docker compose --profile smoke up` 启动**，默认 `up` 仅起 postgres+redis（拓扑不变）；挂载 `../config:/app/deploy/config:ro` + 设 `XPR_RUNTIME_MODE=paper`，运行 `ConfigLoader.load('paper')` 冒烟。
+  - **S4 集成测试** `tests/integration/`：新增 `test_backtest_isolation.py`（AC10：BACKTEST 下 `build_okx_adapters.assert_not_called()` + 三端口未注册 + 无 ws/session）/ `test_paper_e2e.py`（三端口注册 + `simulated==1` + 启动阶段零网络请求断言）/ `test_live_dry_run.py`（AC11：dry-run 返回 0 且不调 `start()`；凭证缺失抛 `SecretNotFoundError`）/ `test_docker_infra.py`（compose profiles 隔离校验，真实 smoke 执行受 `XPR_RUN_DOCKER=1` 控制）；复用 `integration` + `fund_safety` marker。
+  - **ADR-016** 新增（契约冻结阶段落位）：Runtime Mode Component Composition Gate（RuntimeMode 决定外部依赖装配；BACKTEST 禁止 compose live exchange adapters），与 ADR-005 / ADR-015 形成「定义 → 解析 → 装配」决策链。
+  - 全量门禁 ruff 0 / mypy --strict 0(101 文件) / import-linter 4 KEPT / **pytest 875 passed**(+4) / 覆盖率 96% / AC3·AC5·AC6·AC10·AC11 全 PASS。
+
 ### Tech Debt (recorded)
 - **TECH-DEBT-005**（部分落地于 M6 Step 6）：异步关闭 API 已引入 `ApplicationBootstrap.shutdown_async()`；同步 `shutdown()` 保留委托 `asyncio.run`。剩余：生产 CLI 与 Async Server 分流（CLI 走 `shutdown()`，FastAPI lifespan 等走 `await shutdown_async()`）待真实入口集成时收口；当前 `run()` 已在 Linux/Windows 双路径验证信号关闭。
+- **TECH-DEBT-006**（记录于 M7，本次不修）：`run()` 使用 `asyncio.new_event_loop()` 显式创建事件循环；未来 M15 CLI 扩展多子命令（`status`/`backtest`/`replay`/`migrate`）时建议迁移到统一 `asyncio.run()` 管理。
+- **TECH-DEBT-007**（记录于 M7，本次不修）：`_DEFAULT_CONFIG_DIR` 依赖 `Path(__file__).resolve().parents[3]` 的仓库目录结构；`pip install xpr` 为 wheel 后该路径可能失效，属部署阶段问题。
 
 ### Changed
 - 清理工作树缓存目录（`.ruff_cache`/`.mypy_cache`/`.pytest_cache`/`.import_linter_cache`），

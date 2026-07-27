@@ -168,11 +168,24 @@ class ApplicationBootstrap:
         共享的 ``aiohttp.ClientSession`` 在构造时需要活跃事件循环（aiohttp 约束），
         故 OKX 装配与 DB/Redis（同步安全）分离到异步 ``start()``。
 
+        依据 ADR-016（RuntimeMode → Component Composition Gate）：
+        ``BACKTEST`` 模式**禁止**装配 OKX 适配器——不创建 WebSocket /
+        REST Client / Signer / aiohttp session，也不发起任何 private API 连接。
+        仅保留 ConfigLoader / DB / RepositoryPort / RiskPort / MarketDataPort
+        等接口能力。未来回测行情源通过独立端口（如 BacktestFeedPort）在此分支注册，
+        本次不加 NoOp adapter（依据 M7 契约 S1）。
+
         依据 C9：运行模式（由 entry 层 ``_environment_to_mode`` 设定）经工厂注入
         对应适配器实现与 ``simulated`` 标志（LIVE→实盘 / 其余→模拟盘）。
         幂等：重复调用不重复创建资源（依据 ARCH-066 单例语义）。
         """
         if self._container.has(OrderPort):
+            return
+        # ADR-016：回测模式禁止装配 OKX 适配器（无外部依赖、无连接、无资源）
+        if self._mode is RuntimeMode.BACKTEST:
+            _logger.info(
+                "backtest 模式：跳过 OKX 适配器装配（ADR-016 Composition Gate）"
+            )
             return
 
         okx_config = self._config.okx

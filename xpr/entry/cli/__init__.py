@@ -24,7 +24,15 @@ import os
 import signal
 from pathlib import Path
 
+from xpr.adapters.okx.signer import (
+    OKX_API_KEY_ENV,
+    OKX_PASSPHRASE_ENV,
+    OKX_SECRET_KEY_ENV,
+)
+from xpr.domain.shared.environment import RuntimeMode
 from xpr.entry.bootstrap import ApplicationBootstrap
+from xpr.infrastructure.config.exceptions import ConfigError
+from xpr.infrastructure.config.secrets import EnvSecretProvider
 
 # 仓库内默认配置目录（deploy/config）；可被 --config-dir 覆盖
 _DEFAULT_CONFIG_DIR = Path(__file__).resolve().parents[3] / "deploy" / "config"
@@ -128,6 +136,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=None,
         help=".env 文件路径（默认: 不加载 .env，依赖系统环境变量）",
     )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=False,
+        help="安全干跑（仅校验凭证与风控配置，绝不连接 OKX / 下单 / 进入事件循环）",
+    )
     return parser
 
 
@@ -135,6 +149,8 @@ def run(
     environment: str,
     config_dir: str | Path,
     env_file: str | Path | None = None,
+    *,
+    dry_run: bool = False,
 ) -> int:
     """启动并运行系统直至收到停止信号（核心可测试入口）。
 
@@ -142,11 +158,15 @@ def run(
         environment: 环境名（paper / live / test / development）。
         config_dir: YAML 配置目录。
         env_file: .env 路径，None 表示不加载。
+        dry_run: 安全干跑模式（仅校验，不进入事件循环 / 不连接 OKX）。
 
     Returns:
         进程退出码（0 = 正常）。
     """
     bootstrap = ApplicationBootstrap(environment, config_dir, env_file)
+    if dry_run:
+        # M7 AC11：干跑严禁进入 bootstrap.start() / 事件循环 / OKX
+        return _dry_run_validate(bootstrap)
     stop_event: asyncio.Event = asyncio.Event()
     loop = asyncio.new_event_loop()
     try:
@@ -154,6 +174,42 @@ def run(
         loop.run_until_complete(_serve_until_stop(bootstrap, stop_event))
     finally:
         loop.close()
+    return 0
+
+
+def _dry_run_validate(bootstrap: ApplicationBootstrap) -> int:
+    """Live 安全干跑：仅校验、绝不连接 OKX / 下单（M7 AC11）。
+
+    流程（M7 复核 #4 硬性禁止进入 ``ApplicationBootstrap.start()``）：
+        resolve mode → load config（已在 bootstrap.__init__ 完成）
+        → validate secret（仅 LIVE）→ validate risk → exit 0
+
+    不创建事件循环、不构造 OKX 客户端、不发起任何网络请求。
+
+    Args:
+        bootstrap: 已加载配置但未启动的启动器实例。
+
+    Returns:
+        0 表示校验通过。
+
+    Raises:
+        SecretNotFoundError: LIVE 模式且凭证缺失（fund-safety 门，非零退出）。
+        ConfigError: LIVE 模式但 ``okx.simulated != 0``（配置危险，禁止干跑实盘）。
+    """
+    # 风险配置可加载性校验（所有模式）
+    _ = bootstrap.config.risk.max_position_size
+    if bootstrap.mode is RuntimeMode.LIVE:
+        # 凭证门（fund-safety）：校验签名器实际使用的三要素（单一真相源，signer 常量）。
+        # 缺任一密钥即 SecretNotFoundError → 非零退出，禁止进入真实交易。
+        provider = EnvSecretProvider()
+        for key in (OKX_API_KEY_ENV, OKX_SECRET_KEY_ENV, OKX_PASSPHRASE_ENV):
+            provider.get_secret(key)
+        # LIVE 实盘要求 simulated=0；若为 1 表示配置指向模拟盘，禁止干跑真实接口
+        if bootstrap.config.okx.simulated != 0:
+            raise ConfigError(
+                f"LIVE 实盘模式要求 okx.simulated=0，"
+                f"当前为 {bootstrap.config.okx.simulated}"
+            )
     return 0
 
 
@@ -170,7 +226,7 @@ def main(argv: list[str] | None = None) -> int:
     # entry 层唯一允许的 os.getenv：读取保留的运行模式旋钮（非密钥，AC5 例外）
     raw_mode = os.getenv(_RUNTIME_MODE_ENV)
     environment = resolve_runtime_mode(raw_mode)
-    return run(environment, args.config_dir, args.env_file)
+    return run(environment, args.config_dir, args.env_file, dry_run=args.dry_run)
 
 
 if __name__ == "__main__":

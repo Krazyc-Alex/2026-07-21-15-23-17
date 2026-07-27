@@ -43,6 +43,32 @@ services:
     networks:
       - xpr_dev
 
+  # 可选验证目标（M7 集成冒烟）：默认 `docker compose up` 不启动（profiles 隔离），
+  # 仅 `docker compose --profile smoke up` 启动，不污染开发拓扑（pg+redis）。
+  # 仅校验配置加载（ConfigLoader），不连接 OKX / 不启动交易。
+  xpr-smoke:
+    profiles: ["smoke"]
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    image: xpr-app:smoke
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ../config:/app/deploy/config:ro
+      # 密钥挂载（可选，仅在提供 .env 时启用）：- ../.env:/app/.env:ro
+    environment:
+      XPR_RUNTIME_MODE: paper
+    command: >-
+      python -c "from xpr.infrastructure.config import ConfigLoader;
+      c = ConfigLoader('/app/deploy/config').load('paper');
+      print('smoke-ok', c.environment, c.okx.simulated)"
+    networks:
+      - xpr_dev
+
 volumes:
   xpr_pg_data:
     driver: local

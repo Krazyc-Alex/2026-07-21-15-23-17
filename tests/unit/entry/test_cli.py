@@ -77,7 +77,7 @@ class TestMainWiring:
         """无 XPR_RUNTIME_MODE → run(environment='paper')。"""
         monkeypatch.delenv("XPR_RUNTIME_MODE", raising=False)
         captured: dict[str, str] = {}
-        def _fake_run(env: str, _c: str, _f: object = None) -> int:
+        def _fake_run(env: str, _c: str, _f: object = None, *, dry_run: bool = False) -> int:
             captured["env"] = env
             return 0
 
@@ -88,7 +88,7 @@ class TestMainWiring:
     def test_main_live(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("XPR_RUNTIME_MODE", "live")
         captured: dict[str, str] = {}
-        def _fake_run(env: str, _c: str, _f: object = None) -> int:
+        def _fake_run(env: str, _c: str, _f: object = None, *, dry_run: bool = False) -> int:
             captured["env"] = env
             return 0
 
@@ -99,7 +99,7 @@ class TestMainWiring:
     def test_main_backtest(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("XPR_RUNTIME_MODE", "backtest")
         captured: dict[str, str] = {}
-        def _fake_run(env: str, _c: str, _f: object = None) -> int:
+        def _fake_run(env: str, _c: str, _f: object = None, *, dry_run: bool = False) -> int:
             captured["env"] = env
             return 0
 

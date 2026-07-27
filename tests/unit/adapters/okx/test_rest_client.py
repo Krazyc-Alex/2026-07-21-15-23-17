@@ -50,8 +50,8 @@ def _build_client(session: aiohttp.ClientSession, base_url: str) -> OKXRestClien
         EnvSecretProvider(
             {
                 "XPR_OKX__API_KEY": "k",
-                "XPR_OKX__SECRET_KEY": "s",
-                "XPR_OKX__PASSPHRASE": "p",
+                "XPR_OKX__API_SECRET": "s",
+                "XPR_OKX__API_PASSPHRASE": "p",
             }
         )
     )

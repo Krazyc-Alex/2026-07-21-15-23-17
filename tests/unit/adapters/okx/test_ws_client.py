@@ -308,8 +308,8 @@ async def test_connect_sends_login_with_credentials(server_and_client):
         },
         secrets={
             "XPR_OKX__API_KEY": "test-key",
-            "XPR_OKX__SECRET_KEY": "test-secret",
-            "XPR_OKX__PASSPHRASE": "test-pass",
+            "XPR_OKX__API_SECRET": "test-secret",
+            "XPR_OKX__API_PASSPHRASE": "test-pass",
         },
     )
     try:

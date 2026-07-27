@@ -20,8 +20,8 @@ _OFFICIAL_SIGN = "PnPS60Zj/4s1B2MKC6oETMX8mY+bFUu/QO77H8a/x7U="
 def _signer() -> OKXSigner:
     env = {
         "XPR_OKX__API_KEY": "test-key",
-        "XPR_OKX__SECRET_KEY": _OFFICIAL_SECRET,
-        "XPR_OKX__PASSPHRASE": "test-pass",
+        "XPR_OKX__API_SECRET": _OFFICIAL_SECRET,
+        "XPR_OKX__API_PASSPHRASE": "test-pass",
     }
     return OKXSigner(EnvSecretProvider(env))
 

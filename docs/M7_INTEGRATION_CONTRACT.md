@@ -223,7 +223,7 @@ def _dry_run_validate(bs: ApplicationBootstrap) -> int:
     if bs.mode is RuntimeMode.LIVE:
         # 2) 凭证门：SecretProvider 必须能解析密钥，否则 SecretNotFoundError（非零退出）
         provider = EnvSecretProvider()
-        for key in ("XPR_OKX__API_KEY", "XPR_OKX__SECRET", "XPR_OKX__PASSPHRASE"):
+        for key in ("XPR_OKX__API_KEY", "XPR_OKX__API_SECRET", "XPR_OKX__API_PASSPHRASE"):
             provider.get_secret(key)
         # 3) risk 配置校验
         _ = bs.config.risk.max_position_size

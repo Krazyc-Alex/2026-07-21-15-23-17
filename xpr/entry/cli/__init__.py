@@ -26,8 +26,8 @@ from pathlib import Path
 
 from xpr.adapters.okx.signer import (
     OKX_API_KEY_ENV,
-    OKX_PASSPHRASE_ENV,
-    OKX_SECRET_KEY_ENV,
+    OKX_API_PASSPHRASE_ENV,
+    OKX_API_SECRET_ENV,
 )
 from xpr.domain.shared.environment import RuntimeMode
 from xpr.entry.bootstrap import ApplicationBootstrap
@@ -202,7 +202,7 @@ def _dry_run_validate(bootstrap: ApplicationBootstrap) -> int:
         # 凭证门（fund-safety）：校验签名器实际使用的三要素（单一真相源，signer 常量）。
         # 缺任一密钥即 SecretNotFoundError → 非零退出，禁止进入真实交易。
         provider = EnvSecretProvider()
-        for key in (OKX_API_KEY_ENV, OKX_SECRET_KEY_ENV, OKX_PASSPHRASE_ENV):
+        for key in (OKX_API_KEY_ENV, OKX_API_SECRET_ENV, OKX_API_PASSPHRASE_ENV):
             provider.get_secret(key)
         # LIVE 实盘要求 simulated=0；若为 1 表示配置指向模拟盘，禁止干跑真实接口
         if bootstrap.config.okx.simulated != 0:

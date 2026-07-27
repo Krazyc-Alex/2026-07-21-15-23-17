@@ -17,7 +17,7 @@ import pytest
 
 from xpr.entry.bootstrap import ApplicationBootstrap
 from xpr.entry.cli import run
-from xpr.infrastructure.config.exceptions import SecretNotFoundError
+from xpr.infrastructure.config.exceptions import ConfigValidationError
 
 _CONFIG_DIR = Path(__file__).resolve().parents[2] / "deploy" / "config"
 
@@ -28,13 +28,10 @@ def test_live_dry_run_validates_and_returns_zero(monkeypatch: pytest.MonkeyPatch
     """LIVE dry-run 凭证齐全时校验通过，退出码 0，且不进入 start()。"""
     # 数据库密码经环境变量注入（TDS-133）
     monkeypatch.setenv("XPR_DATABASE__PASSWORD", "x")
-    # config 级凭证（loader 识别 XPR_OKX__API_*）
-    monkeypatch.setenv("XPR_OKX__API_KEY", "k")  # 同时被 signer 读取
+    # OKX 凭证（loader 与 signer 统一读取 XPR_OKX__API_*，TECH-DEBT-008 修复后单一真相源）
+    monkeypatch.setenv("XPR_OKX__API_KEY", "k")
     monkeypatch.setenv("XPR_OKX__API_SECRET", "s")
     monkeypatch.setenv("XPR_OKX__API_PASSPHRASE", "p")
-    # signer 级凭证（签名器实际读取 XPR_OKX__SECRET_KEY / XPR_OKX__PASSPHRASE）
-    monkeypatch.setenv("XPR_OKX__SECRET_KEY", "sk")
-    monkeypatch.setenv("XPR_OKX__PASSPHRASE", "sp")
 
     with patch.object(ApplicationBootstrap, "start") as mock_start:
         rc = run("live", str(_CONFIG_DIR), None, dry_run=True)
@@ -47,16 +44,15 @@ def test_live_dry_run_validates_and_returns_zero(monkeypatch: pytest.MonkeyPatch
 @pytest.mark.integration
 @pytest.mark.fund_safety
 def test_live_dry_run_missing_secret_raises(monkeypatch: pytest.MonkeyPatch) -> None:
-    """LIVE dry-run 凭证缺失时抛 SecretNotFoundError（fund-safety 门）。"""
+    """LIVE dry-run 凭证缺失时触发 fund-safety 门（TECH-DEBT-008 统一命名后，配置加载即校验）。"""
     # 数据库密码需存在以便配置加载成功
     monkeypatch.setenv("XPR_DATABASE__PASSWORD", "x")
-    # config 级凭证齐全（loader 识别 XPR_OKX__API_*，配置校验通过）
+    # config 级 api_key 存在（loader 识别 XPR_OKX__API_*），但 api_secret / api_passphrase 缺失
     monkeypatch.setenv("XPR_OKX__API_KEY", "k")
-    monkeypatch.setenv("XPR_OKX__API_SECRET", "s")
-    monkeypatch.setenv("XPR_OKX__API_PASSPHRASE", "p")
-    # 移除 signer 级凭证（签名器实际读取），触发 fund-safety 门
-    monkeypatch.delenv("XPR_OKX__SECRET_KEY", raising=False)
-    monkeypatch.delenv("XPR_OKX__PASSPHRASE", raising=False)
+    # 统一命名后 api_secret / api_passphrase 为 loader 与 signer 的单一真相源；缺失时配置加载
+    # 即触发 fund-safety 门（ConfigValidationError），LIVE 干跑被拒、绝不进入 start()
+    monkeypatch.delenv("XPR_OKX__API_SECRET", raising=False)
+    monkeypatch.delenv("XPR_OKX__API_PASSPHRASE", raising=False)
 
-    with pytest.raises(SecretNotFoundError):
+    with pytest.raises(ConfigValidationError):
         run("live", str(_CONFIG_DIR), None, dry_run=True)

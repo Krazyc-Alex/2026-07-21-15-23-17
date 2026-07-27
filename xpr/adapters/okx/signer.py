@@ -20,10 +20,11 @@ import hmac
 
 from xpr.infrastructure.config.secrets import SecretProvider
 
-# SecretProvider 中的密钥标识（依据 MS-005 §6 命名约定）。
+# SecretProvider 中的密钥标识（依据 MS-005 §6 命名约定；与 ConfigLoader / schema.py 统一为
+# XPR_OKX__API_*，消除历史上 signer 侧使用的 SECRET_KEY / PASSPHRASE 旧命名漂移（TECH-DEBT-008）。
 OKX_API_KEY_ENV = "XPR_OKX__API_KEY"
-OKX_SECRET_KEY_ENV = "XPR_OKX__SECRET_KEY"
-OKX_PASSPHRASE_ENV = "XPR_OKX__PASSPHRASE"
+OKX_API_SECRET_ENV = "XPR_OKX__API_SECRET"
+OKX_API_PASSPHRASE_ENV = "XPR_OKX__API_PASSPHRASE"
 
 # WS 登录签名使用的固定 prehash 片段（OKX-027）。
 _WS_LOGIN_METHOD = "GET"
@@ -49,10 +50,10 @@ class OKXSigner:
         return self._secrets.get_secret(OKX_API_KEY_ENV)
 
     def _secret(self) -> str:
-        return self._secrets.get_secret(OKX_SECRET_KEY_ENV)
+        return self._secrets.get_secret(OKX_API_SECRET_ENV)
 
     def _passphrase(self) -> str:
-        return self._secrets.get_secret(OKX_PASSPHRASE_ENV)
+        return self._secrets.get_secret(OKX_API_PASSPHRASE_ENV)
 
     @staticmethod
     def _hmac_sha256(secret: str, prehash: str) -> str:

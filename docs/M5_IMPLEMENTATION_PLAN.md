@@ -329,7 +329,7 @@ class OKXSigner:
 ### Step 6：配置与密钥接线确认
 
 - 确认 `OKXConfig` 字段满足 M5 需求；如需补充（如 `request_timeout`、`rate_limit`）走 M2 schema 扩展（不得改 Domain）
-- `SecretProvider` 密钥命名：`XPR_OKX__API_KEY` / `XPR_OKX__SECRET_KEY` / `XPR_OKX__PASSPHRASE`（`secrets.py:30`）
+- `SecretProvider` 密钥命名：`XPR_OKX__API_KEY` / `XPR_OKX__API_SECRET` / `XPR_OKX__API_PASSPHRASE`（`secrets.py:30`，M8 TECH-DEBT-008 统一）
 - **验证**：`paper.yaml` / `live.yaml` 配置加载 + `has_credentials()` 校验（`schema.py:330`）
 
 ### Step 7：集成测试（demo 环境冒烟）

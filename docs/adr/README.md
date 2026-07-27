@@ -21,6 +21,7 @@
 | [ADR-013](ADR-013-risk-fundsafety-boundary.md) | Risk / FundSafety 上下文边界 | Accepted | 2026-07-24 |
 | [ADR-014](ADR-014-okx-adapter-bundle.md) | OKX 适配器 Bundle 暴露生命周期句柄 | Accepted | 2026-07-27 |
 | [ADR-015](ADR-015-runtime-mode-resolution-paper-default.md) | Runtime Mode Resolution and Fail-Safe Paper Default | Accepted | 2026-07-27 |
+| [ADR-016](ADR-016-runtime-mode-composition-gate.md) | Runtime Mode Component Composition Gate | Accepted | 2026-07-27 |
 
 ## 规则
 

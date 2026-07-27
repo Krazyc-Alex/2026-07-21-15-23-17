@@ -54,10 +54,13 @@
 - **M5 Step 5（2026-07-27）**：DI 工厂 + ApplicationBootstrap 接线（组合根）。
   - **DI 工厂** `xpr/adapters/okx/factory.py`：新增 `OKXAdapters` 数据类（`order` / `market` / `account` / `ws` / `session`）+ `build_okx_adapters(config, secrets, mode, *, instrument_id=None)`。内部创建共享 `aiohttp.ClientSession` / `OKXSigner` / `TokenBucketRateLimiter` / `TimeSync`，构造 `OKXRestClient`（base_url=config.rest_url）+ `OKXWebSocketClient` + `OKXMarketDataAdapter(rest, ws)`。
   - **设计收敛（采纳用户架构复核方案 A）**：`RuntimeMode`（BACKTEST/PAPER/LIVE，ADR-005）即"TradingMode"域概念，不新建枚举；`mode` → `simulated` 派生（LIVE→0 / 其余→1），用 `model_copy` 不污染入参 `config`；工厂放置于 `xpr/adapters/okx/`（与 OKX 同包，非新建顶层 `xpr/factory/`）。
-  - **返回 `OKXAdapters` 数据类 v.s. 冻结计划 `tuple`**：在冻结的 `tuple[OrderPort, MarketDataPort, AccountPort]` 三端口基础上，额外暴露 `ws` 与 `session` 句柄——这是 C9「优雅关闭」所必需（shutdown 需 `disconnect()` + 关闭共享 session），属必要最小扩展。
+  - **返回 `OKXAdapters` 数据类 v.s. 冻结计划 `tuple`**：在冻结的 `tuple[OrderPort, MarketDataPort, AccountPort]` 三端口基础上，额外暴露 `ws` 与 `session` 句柄——这是 C9「优雅关闭」所必需（shutdown 需 `disconnect()` + 关闭共享 session），属必要最小扩展。（决策依据见 **ADR-014**：OKX 适配器 Bundle 暴露生命周期句柄）
   - **ApplicationBootstrap 接线**（`xpr/entry/bootstrap.py`）：OKX 装配从同步 `configure()` 拆出到新增异步 `start()`（依据 aiohttp 约束——共享 `ClientSession` 构造需活跃事件循环）；`start()` 注册 OrderPort / MarketDataPort / AccountPort 到 DI 容器并保存 `_okx_ws` / `_okx_session` 句柄（受现有幂等守卫保护）。`shutdown()` 在 `_dispose_resources()` 中（异步）：ws 非 DISCONNECTED 时 `disconnect()` + 关闭共享 `session`，均 `try/except RuntimeError` 记 warning，不静默吞异常、不阻断关闭。
   - **AC 校验**：`AC2` MarketDataPort 由独立 adapter 实现 ✅；`AC10-ADD` `grep "AsyncIterator\[Candle | None\]"` 零真实匹配（仅 ws_client docstring 注释声明禁令）✅；`AC14` Domain 零改动（本步仅新增 factory.py + 改 entry/bootstrap.py，未动 ws/rest/market_data/domain）✅。
   - 单测 `tests/unit/adapters/okx/test_factory.py`（8 例：返回类型 / simulated 派生 LIVE→0 PAPER→1 / 入参 config 不被 model_copy 污染 / ws 句柄存在）+ `test_bootstrap.py` 增（start 注册三 OKX 端口 / start 幂等 / _dispose 连接中 ws 调 disconnect(AsyncMock STREAMING) / 未连接 ws 跳过 disconnect）；全量门禁 ruff 0 / mypy --strict 0(101 文件) / import-linter 4 KEPT / pytest 852 passed / 覆盖率 96%。
+
+### Tech Debt (recorded)
+- **TECH-DEBT-005**（不阻塞 Step 5，计划 Step 6/7 处理）：引入异步关闭生命周期 API。`ApplicationBootstrap.shutdown()` 当前为同步方法，内部 `asyncio.run(self._dispose_resources())`；当调用环境已存在事件循环（pytest-asyncio / Jupyter / FastAPI lifespan / asyncio service）时会抛 `RuntimeError: asyncio.run() cannot be called from a running event loop`（Step 5 测试已通过规避）。建议未来增加 `async def shutdown_async()`（直接 `await self._dispose_resources()`），保留同步 `shutdown()` 兼容 CLI 等无循环调用方；CLI 走 `shutdown()`，Async Server 走 `await shutdown_async()`。
 
 ### Changed
 - 清理工作树缓存目录（`.ruff_cache`/`.mypy_cache`/`.pytest_cache`/`.import_linter_cache`），

@@ -18,6 +18,8 @@
 | [ADR-010](ADR-010-review-governance.md) | 模块级审查治理流程（Cost/Risk/轮次约束） | Accepted | 2026-07-24 |
 | [ADR-011](ADR-011-cdc-review-gate.md) | Domain Freeze 前新增 CDC Review 最终闸口 | Accepted | 2026-07-21-15-23-17 |
 | [ADR-012](ADR-012-evidence-driven-refactoring.md) | Evidence-driven Refactoring（证据驱动重构） | Accepted | 2026-07-24 |
+| [ADR-013](ADR-013-risk-fundsafety-boundary.md) | Risk / FundSafety 上下文边界 | Accepted | 2026-07-24 |
+| [ADR-014](ADR-014-okx-adapter-bundle.md) | OKX 适配器 Bundle 暴露生命周期句柄 | Accepted | 2026-07-27 |
 
 ## 规则
 

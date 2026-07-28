@@ -5,6 +5,7 @@
 
 from xpr.use_cases.strategy.config import StrategyConfig
 from xpr.use_cases.strategy.indicators import MACDValue, ema, macd
+from xpr.use_cases.strategy.runner import StrategyRunner
 from xpr.use_cases.strategy.signal_generator import SignalGenerator
 from xpr.use_cases.strategy.trend_model import TrendDecision, TrendModel
 
@@ -16,4 +17,5 @@ __all__ = [
     "TrendDecision",
     "TrendModel",
     "SignalGenerator",
+    "StrategyRunner",
 ]

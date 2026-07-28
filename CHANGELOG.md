@@ -109,6 +109,14 @@
   - **docstring 纪律**：复用 9.2 的 AC 字面 grep 约定，将 `OrderPort`/`OrderRequest`/`place_order` 等执行层 token 从 `signal_generator.py` 与 `trend_model.py` 文档字符串中移除（改用中文描述），使 AC-SG-01 字面 grep 归零、AC-SG-02 满足（`signal_generator.py` 含 `Signal(`×1，`trend_model.py` 保持 0）。
   - **门禁**：ruff 0 / mypy --strict 0(119 文件) / import-linter 4 KEPT / **pytest 946 passed**(+8, 3 skipped docker-gated) / `signal_generator` 覆盖率 **100%** / AC-SG-01(`OrderPort`/`OrderRequest`/`place_order` 源码 grep=0)·AC-SG-02(`Signal(` 计数正确)·AC-SG-03(方向映射)·AC-SG-04(零强度过滤)·AC-SG-05(domain diff 空) 全 PASS。
   - tag：`m9-step9.4-signal-generator-v1.0`。
+- **M9 Step 9.5（2026-07-28）**：策略运行编排器实现（StrategyRunner）——`StrategyRunner` 应用层编排，首次连接 `MarketDataPort` → `SignalGenerator` → `TradingEngine.on_signal()`，形成 M9→M8 实际闭环。
+  - **职责**：`start()` 向 `MarketDataPort` 订阅 15m（入场）+ 1h（趋势）双周期并启动后台消费任务；`stop()` 取消任务 + 退订双周期（无后台泄漏）；维护两个 `deque` 滚动窗口；仅入场周期 K 线触发「`TrendModel.evaluate` → `SignalGenerator.generate` → `engine.on_signal`」；唯一出口为 `await engine.on_signal(signal)`，且仅对 `is_actionable` 的 `Signal` 下发（NEUTRAL / 零强度静默抑制）。
+  - **双周期隔离（DP-4 / AC-RUNNER-03）**：1h 仅更新趋势窗口（定偏向），15m 定入场触发；冲突方向（如 H1 下行 + M15 上行）不产生反方向信号。
+  - **失败安全（AC-RUNNER-04）**：单根 K 线评估异常 / 窗口不足 / NEUTRAL / `strength=0` → 无信号、无异常；`unsubscribe` 失败仅告警不阻断停机。
+  - **执行隔离（AC-RUNNER-01 / M9 AC1）**：Runner 仅依赖 `MarketDataPort`（行情唯一来源），不持有下单 / 账户 / 风控端口，不 import 下单执行组件；源码 grep `OrderPort`/`OrderRequest`/`place_order`/`websocket`/`aiohttp`/`OKX`/`adapter` 均 =0；import-linter 4 KEPT（use_cases 仅依赖 domain+ports）。
+  - **生命周期（AC-RUNNER-05）**：`start()` 订阅双周期 + 起任务（幂等）；`stop()` 取消任务 + 退订；测试覆盖有限流自然结束与无限流取消两种路径，断言无后台任务泄漏。
+  - **门禁**：ruff 0 / mypy --strict 0(120 文件) / import-linter 4 KEPT / **pytest 958 passed**(+12, 3 skipped docker-gated) / `runner` 覆盖率 **100%** / AC-RUNNER-01..05 全 PASS / domain diff 空。
+  - tag：`m9-step9.5-strategy-runner-v1.0`。
 
 ### Tech Debt (recorded)
 - **TECH-DEBT-008**（修复于 M8 Step 8.0）：OKX 凭证 env 命名漂移（`XPR_OKX__SECRET_KEY` / `XPR_OKX__PASSPHRASE` → `XPR_OKX__API_SECRET` / `XPR_OKX__API_PASSPHRASE`）已统一，源码 grep 归零（AC12）；实盘签名凭证查找恢复一致。

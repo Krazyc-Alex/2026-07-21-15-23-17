@@ -1,0 +1,429 @@
+# M10 / Step 10 Implementation Contract
+# XPR 量化交易系统 — 回测系统（Backtesting Engine）
+
+> **规则 `MS-010`**：在 M9（策略层，已冻结并验证 `m9-step9-complete-v1.0`）之上，建立「回测系统」——
+> 复用 M9 `StrategyRunner` + 领域 `Signal`，将 M8 `TradingEngine.on_signal` 闭环的**执行侧**由实盘 OKX 适配器
+> 替换为**模拟执行环境**（Historical MarketDataPort → StrategyRunner → Signal → Simulation Execution → Performance Analysis）。
+> 本文件是编码前冻结契约，全部结论基于已证实代码与既有 ADR（非预测型设计）。
+>
+> **编写日期**：2026-07-28 · **状态：✅ FROZEN（CDC Review PASS → 已打 `m10-start-v1.0`）**
+>
+> **前置里程碑**：`m9-step9-complete-v1.0`（tag 0155804，含 ADR-018）已通过，
+> 全量门禁全绿（ruff 0 / mypy --strict 0(120文件) / import-linter 4 KEPT / pytest 966 / 覆盖率 96.52%）。
+
+---
+
+## 0. 当前已证实状态（写作依据，非预测）
+
+| 项 | 事实 | 来源 |
+| --- | --- | --- |
+| 策略闭环入口 | `StrategyRunner.start()` 订阅 `MarketDataPort` 双周期 → 消费 `stream_candles()` → `TrendModel` → `SignalGenerator` → `engine.on_signal(signal)`（仅 actionable） | `xpr/use_cases/strategy/runner.py` (M9) |
+| 交易核心闭环 | `TradingEngine.on_signal(signal)` → `OrderIntent` → `RiskGate`（CircuitBreaker + RiskRule + FundSafetyContext）→ `OrderPort.place_order` → `PositionTracker` → EventStore/Notification | `xpr/use_cases/trading/engine.py` (M8) |
+| 领域 Signal | `Signal`（symbol/direction/strength/interval/close_price/timestamp/reason；`is_actionable`/`is_strong`），**无 signal_id / 过期字段**（ADR-018 D2） | `xpr/domain/strategy/signal.py` |
+| 领域 Candle | `Candle`（OHLCV + `CandleInterval` M15/H1）；`fetch_historical_candles` / `stream_candles` 已就绪 | `xpr/domain/market/candle.py` + `MarketDataPort` |
+| 订单端口（关键证据） | `OrderPort` 接口 docstring 明示：**"实盘模式由 OKX REST 适配器实现，回测模式由模拟撮合器实现"**；5 方法 `place_order/cancel_order/get_order_status/get_order/get_active_orders` | `xpr/ports/order_port.py` |
+| 账户端口（关键证据） | `AccountPort` 接口 docstring 明示：**"实盘模式由 OKX REST 适配器实现，回测模式由模拟账户实现"**；5 方法 `get_balance/get_position/get_all_positions/get_account_summary/set_leverage` | `xpr/ports/account_port.py` |
+| 组合根门控 | `ApplicationBootstrap.start()` 在 `BACKTEST` 下 `return`（不注册任何 OKX 端口）；ADR-016 已预留"未来 backtest 须在此 Gate 内注册独立的 Backtest 端口实现（新契约）" | `xpr/entry/bootstrap.py` + `docs/adr/ADR-016-*.md` |
+| 策略层边界 | ADR-018 D5：M9 **不含** matcher / simulator / portfolio accounting（**属 M10**）；冻结衔接点 `Historical MarketDataPort → StrategyRunner → Signal → Simulation Execution` | `docs/adr/ADR-018-*.md` |
+| 既有 backtest 包桩 | `xpr/adapters/backtest/__init__.py` 已存在（空包），docstring 标"模拟行情与撮合实现（**M12 填充**）"——**早期 M1–M18 排期把回测放在 M12 的遗留注释，与当前 M10 指令冲突，实现时同步更新该注释** | `xpr/adapters/backtest/__init__.py` |
+| 领域资产（只读复用） | `OrderRequest` / `Order` / `Position` / `OrderStatus` / `SizingRule` / `FundSafetyContext` / `RiskGate` / `CircuitBreaker` / `Result` / `DomainEvent` | `xpr/domain/...` + `xpr/use_cases/trading/` |
+| 端口契约 | `RiskPort` / `RepositoryPort` / `EventStorePort` / `NotificationPort`（M8 已用，backtest 复用其内存/最小实现） | `xpr/ports/` |
+
+> 关键约束（沿用）：**Domain Freeze v1.0** — `xpr/domain/` 在 M10 默认只读；M10 全部新类型落 `xpr/use_cases/backtest/`（应用层）与 `xpr/adapters/backtest/`（适配层），不修改 `/domain/`（`Position`/`Order`/`Signal` 等仅消费）。
+
+---
+
+## 1. Scope Freeze
+
+### INCLUDES（本契约交付）
+
+| ID | 项 | 内容 |
+| --- | --- | --- |
+| S1 | **Historical MarketData Adapter** | 新建 `xpr/adapters/backtest/historical_market_data.py`：**实现 `MarketDataPort` 接口**，按时间顺序回放历史 K 线（`fetch_historical_candles` 返回历史窗口；`stream_candles()` 为按时间升序 yield 的 `AsyncIterator[Candle]`）。零 OKX / 零网络依赖。 |
+| S2 | **Simulation Broker** | 新建 `xpr/adapters/backtest/simulation_broker.py`：**实现 `OrderPort` 接口**（对应 OrderPort docstring"回测模拟撮合器"）。内置撮合（S3）+ 手续费计算，返回 `Result[Order, AdapterError]`（复用 domain `Order`）。 |
+| S3 | **Matching Engine** | 新建 `xpr/adapters/backtest/matching.py`（或置于 SimulationBroker 内）：确定性撮合——市价单以当前回放 K 线 `close` 成交（可加滑点模型，默认 0）；限价单以触及价成交；产出 fill 并回调 `PositionLedger`。**无随机源、无实时时钟**（事件时间 = `Candle.timestamp`）。 |
+| S4 | **Position Ledger** | 新建 `xpr/use_cases/backtest/position_ledger.py`（应用层模拟持仓账本）：消费 fill → 更新 `Position`（复用 domain 实体，只读构造）→ 维护保证金/未实现盈亏/权益曲线快照序列。是 backtest 下持仓的**唯一真相源**（类比 M8 `AccountPort` 角色）。 |
+| S5 | **Simulation Account** | 新建 `xpr/adapters/backtest/simulation_account.py`：**实现 `AccountPort` 接口**（对应 AccountPort docstring"回测模拟账户"），委托 `PositionLedger` + 起始 `Balance` 满足 5 方法；`get_all_positions` 返回账本当前持仓。 |
+| S6 | **Backtest Runner** | 新建 `xpr/use_cases/backtest/backtest_runner.py`（**回测执行编排器**：负责回测执行生命周期，由 CLI/测试驱动）：在 `BACKTEST` 模式下替代 `return`，装配 backtest 栈（S1/S2/S5）+ 复用 `StrategyRunner` + 复用 `TradingEngine`（注入 backtest 端口 + 复用 `RiskPort`/`FundSafetyContext`/`Repository`/`Notification`/`EventStore`），驱动历史回放至流耗尽，收集 **Trade Ledger**（成交序列）+ **Equity Curve**（权益快照序列）。 |
+| S7 | **Performance Metrics** | 新建 `xpr/use_cases/backtest/metrics.py`：由 Trade Ledger + Equity Curve 计算绩效指标（见 §3.5，仅计算型，不含优化）。 |
+| S8 | **组合根接线（扩展 ADR-016）** | `ApplicationBootstrap.start()` 的 `BACKTEST` 分支由 `return` 改为：注册 `HistoricalMarketDataPort`(`MarketDataPort`) + `SimulationBroker`(`OrderPort`) + `SimulationAccount`(`AccountPort`) + `StrategyRunner` + `TradingEngine`（backtest 注入）。**仍不注册任何 OKX 适配器**（ADR-016 红线不变，仅把"空 return"替换为"backtest 端口注册"，与 ADR-016 预留完全一致）。 |
+| S9 | **测试 + 文档** | 以合成历史 `Candle` 序列驱动 backtest，断言：Signal 经 M8 闭环 → SimulationBroker 撮合 → PositionLedger 更新 → Metrics 输出；更新 CHANGELOG；按 §7 决定是否新增 ADR-019（Backtest Execution Boundary）。 |
+
+### EXCLUDES（明确禁止，防范围蔓延）
+
+| ID | 禁止项 |
+| --- | --- |
+| E1 | **不修改 `StrategyRunner`**（M9 已冻结）：backtest 经 `HistoricalMarketDataPort` 复用同一份策略代码，证明"无策略漂移"。 |
+| E2 | **不修改领域 `Signal`**（`xpr/domain/strategy/signal.py`）：沿用 ADR-018 D2 最小契约。 |
+| E3 | **不修改 `xpr/domain/`**（G-1）：`Position`/`Order`/`OrderRequest` 等仅消费；新类型落 `use_cases/backtest` + `adapters/backtest`。 |
+| E4 | **不修改 `TradingEngine`**（M8 已冻结）：backtest 经依赖注入换端口实现，不改引擎代码（ADR-017 边界）。 |
+| E5 | **不引入实时交易依赖**：`xpr/adapters/backtest/` 零 `import xpr.adapters.okx` / 零 `aiohttp` / 零 `websocket`；grep 门禁确认。 |
+| E6 | **不新增 `RuntimeMode` 枚举**（保持 ADR-005）。 |
+| E7 | **不做 Portfolio Accounting 迁移**：`domain/portfolio/` 仍为**未来**包（M11/M14），M10 仅在应用层 `PositionLedger` 维护模拟账本，不建 portfolio domain 聚合。 |
+| E8 | **不引入预测型/优化型能力**：Sharpe **优化** / 参数搜索 / 遗传算法 / ML 预测器 / 策略市场 / 多策略组合管理（属 M11/M12，DP-7 显式排除）。基础 Sharpe **比率计算**作为指标允许（非优化）。 |
+| E9 | **不引入 Vault / 改 `SecretProvider`**（backtest 无凭证需求，沿用 M6 抽象 seam）。 |
+| E10 | **不做撮合随机化**：回测必须确定性（同输入同输出），禁止随机数/实时时钟；滑点模型默认关闭，如需引入须显式可配置且可关闭。 |
+
+### 已证实资产（直接复用，不重造）
+
+| 资产 | 位置 | 状态 |
+| --- | --- | --- |
+| `StrategyRunner` | `xpr/use_cases/strategy/runner.py` | ✅ M9 冻结，backtest 复用 |
+| `TradingEngine.on_signal` / `RiskGate` / `PositionTracker` / `FundSafetyContext` | `xpr/use_cases/trading/` | ✅ M8 闭环，backtest 复用（注入换端口） |
+| `Signal` / `Candle` / `OrderRequest` / `Order` / `Position` | `xpr/domain/` | ✅ 冻结，只读消费 |
+| `MarketDataPort` / `OrderPort` / `AccountPort` | `xpr/ports/` | ✅ 接口稳定，backtest 提供新实现 |
+| `SizingRule` | `xpr/domain/strategy/sizing.py` | ✅ 纯逻辑，`OrderIntent.from_signal` 已消费 |
+| `RiskPort` / `RepositoryPort` / `EventStorePort` / `NotificationPort` | `xpr/ports/` | ✅ M8 已用，backtest 复用最小内存实现 |
+| `ApplicationBootstrap` | `xpr/entry/bootstrap.py` | ✅ 扩展 BACKTEST 分支（ADR-016 预留） |
+
+---
+
+## 2. 回测系统拓扑与生命周期
+
+```
+                        [ Historical MarketDataPort (M10, S1) ]
+                                 回放历史 K 线（AsyncIterator[Candle]）
+                                        │
+                                        │ subscribe_candles(symbol, M15) + (symbol, H1)
+                                        │ stream_candles() → 按时间升序 yield
+                                        ▼
+   ┌──────────────────── StrategyRunner (M9 复用, 零修改) ────────────────────┐
+   │  双周期滚动窗口 → 指标 → 趋势模型 → SignalGenerator → engine.on_signal   │
+   │  （NEUTRAL / 零强度 静默抑制，与 PAPER/LIVE 完全一致）                    │
+   └──────────────────────────────────────────────────────────────────────────┘
+                                        │  Signal（领域契约，不变）
+                                        ▼
+   ┌──────────── TradingEngine.on_signal (M8 复用, 零修改) ──────────────────┐
+   │  OrderIntent → RiskGate(CircuitBreaker+RiskRule+FundSafetyContext)      │
+   │        │ PASS                                                          │
+   │        ▼                                                               │
+   │  OrderPort.place_order(request)  ── 执行侧替换为 ↓                      │
+   └──────────────────────────────────────────────────────────────────────────┘
+                                        │
+                                        ▼
+        ┌────────── Simulation Broker (M10, S2 实现 OrderPort) ──────────┐
+        │  S3 Matching Engine（确定性撮合，事件时间=Candle.timestamp）    │
+        │        │ fill                                                  │
+        │        ▼                                                       │
+        │  Fee Calculation（taker/maker 费率，可配置）                    │
+        │        │                                                       │
+        │        ▼                                                       │
+        │  Position Ledger(S4, 应用层) apply_fill → 更新 Position        │
+        │        │ 快照                                                  │
+        │        ▼                                                       │
+        │  Equity Curve（权益快照序列）                                  │
+        └────────────────────────────────────────────────────────────────┘
+                                        │
+                                        ▼
+        Simulation Account (S5 实现 AccountPort)：委托 PositionLedger + 起始 Balance
+        PositionTracker (M8) 周期对账 → SimulationAccount.get_all_positions（模拟持仓）
+
+   Backtest Runner (S6)：驱动 stream_candles 至流耗尽 → 收集 Trade Ledger + Equity Curve
+        │
+        ▼
+   Metrics (S7)：total return / win rate / max drawdown / profit factor / 基础 Sharpe
+```
+
+**生命周期（Backtest Runner，应用层）**：
+
+- `async def run(self) -> BacktestReport`：
+  1. 构造 `HistoricalMarketDataAdapter`（加载历史 K 线，按 symbol+interval 切片双周期）。
+  2. 构造 `SimulationBroker` + `PositionLedger` + `SimulationAccount`（起始 `Balance`）。
+  3. 从组合根/DI 取得或构造 `TradingEngine`（注入 backtest 端口 + 复用 `RiskPort`/`FundSafetyContext`/`Repository`/`Notification`/`EventStore`）。
+  4. 构造 `StrategyRunner(market=hist_adapter, engine=engine, config=strategy_config)`。
+  5. `await engine.start()`（后台对账将读 `SimulationAccount`，安全）→ `await runner.start()`（驱动回放）。
+  6. 回放耗尽（`stream_candles` 结束）→ `await runner.stop()` → `await engine.stop()`。
+  7. 收集 Trade Ledger（来自 `SimulationBroker`/`EventStore`）+ Equity Curve（来自 `PositionLedger`）→ `Metrics.compute()` → 返回 `BacktestReport`。
+- 确定性：全程无实时时钟，事件时间取 `Candle.timestamp` / `Order` 成交时间；同输入 → 同 `BacktestReport`。
+
+---
+
+## 3. 内核冻结细节
+
+### 3.1 端口实现映射（D2，关键设计）
+
+| 端口（M8 已定义） | PAPER/LIVE 实现 | **BACKTEST 实现（M10 新增）** | 依据 |
+| --- | --- | --- | --- |
+| `MarketDataPort` | `OKXMarketDataAdapter`（WS+REST） | `HistoricalMarketDataAdapter`（回放，S1） | ADR-018 D5 衔接点 |
+| `OrderPort` | `OKXRestClient` | `SimulationBroker`（S2，撮合+费） | **OrderPort docstring 明示"回测模拟撮合器"** |
+| `AccountPort` | `OKXRestClient` | `SimulationAccount`（S5，委托 PositionLedger） | **AccountPort docstring 明示"回测模拟账户"** |
+
+> 此映射使 M8 `TradingEngine` 与 M9 `StrategyRunner` **零修改**即运行于回测——只需在组合根注入不同端口实现。这正是 ADR-018 D5"只替换执行侧"的精确落地，也是 ADR-016"BACKTEST 下注册独立 Backtest 端口"的兑现。
+
+### 3.2 Historical MarketData Adapter（S1）
+
+```python
+class HistoricalMarketDataAdapter(MarketDataPort):
+    def __init__(self, candles: Mapping[CandleInterval, Sequence[Candle]]) -> None:
+        # 预存 15m / 1h 历史 K 线（按 timestamp 升序）
+        ...
+
+    async def fetch_historical_candles(self, symbol, interval, start, end) -> list[Candle]:
+        # 按窗口过滤 + 升序返回（对齐 OKXMarketDataAdapter 语义）
+        ...
+
+    def stream_candles(self) -> AsyncIterator[Candle]:
+        # 按时间升序逐个 yield 双周期合并后的 K 线（事件驱动回放）
+        ...
+    # subscribe_candles / unsubscribe_candles：回放场景下为 fire-and-forget no-op（或记录订阅周期）
+```
+
+- 数据来源：DB（M4 资源）或文件；**绝不**连接 OKX。
+- `stream_candles` **必须按 event timestamp 全局升序**产出全部 K 线（双周期混合为单一升序流，不区分先后）（双周期混合为单一升序流，不区分先后）。**Adapter 不负责解释周期关系**——`StrategyRunner` 自行按 `Candle.interval` 维护各周期滚动窗口（与实盘 WS 多周期订阅语义一致）。
+
+### 3.3 Simulation Broker + Matching Engine（S2/S3）
+
+```python
+class SimulationBroker(OrderPort):
+    def __init__(self, ledger: PositionLedger, *, fee_rate: Decimal = Decimal("0.0005"),
+                 slippage: Decimal = Decimal("0")) -> None:
+        # fee_rate 默认 taker 5bps；slippage 默认 0（DP-7 确定性要求）
+        ...
+
+    async def place_order(self, request: OrderRequest) -> Result[Order, AdapterError]:
+        # 1) 取"当前回放价格"（由 BacktestRunner 注入的当前 Candle.close）
+        # 2) MatchingEngine.match(request, price, slippage) → fill(s)
+        # 3) 扣手续费；ledger.apply_fill(fill) 更新 Position
+        # 4) 构造 domain Order（status=FILLED），返回 Success(Order)
+        ...
+    # cancel_order / get_order_status / get_order / get_active_orders：基于 ledger 状态
+```
+
+- 撮合确定性：市价单以"当前回放 K 线收盘价 + slippage"成交；限价单以触及价成交（不成交则挂起，后续 K 线检测）。
+- 禁止随机：滑点模型默认关闭（E10）；如需开启须显式可配置且默认 0。
+- 复用 domain `Order` / `OrderRequest.validate()`（不改动 domain）。
+
+### 3.4 Position Ledger（S4，模拟持仓账本）
+
+```python
+class PositionLedger:
+    """应用层模拟持仓账本——backtest 下持仓唯一真相源（类比 M8 AccountPort 角色）。"""
+
+    def apply_fill(self, fill: Fill) -> Position:
+        # 消费 fill → 更新 Position（复用 domain Position，只读构造）
+        # 维护 size / entry_price / margin / unrealized_pnl / liquidation_price
+        ...
+
+    def snapshot(self) -> EquityPoint:
+        # 产出权益快照（balance + unrealized_pnl + equity），供 Equity Curve
+        ...
+
+    def equity_curve(self) -> list[EquityPoint]: ...
+    def trades(self) -> list[Trade]: ...   # Trade Ledger（成交序列）
+```
+
+- `PositionLedger` 是应用层**模拟状态唯一真相源**（类比 M8 `AccountPort` 角色，而非投影）。
+- Backtest 下 `PositionTracker` 行为保持 **M8 原契约不变**：实际账户状态唯一来源为 `SimulationAccount → PositionLedger`；`PositionTracker` 仅消费 `AccountPort`（周期对账读 `get_all_positions`），**不**与本账本双写。
+
+### 3.5 Performance Metrics（S7，仅计算型）
+
+由 `PositionLedger.trades()`（Trade Ledger）+ `PositionLedger.equity_curve()` 计算：
+
+| 指标 | 说明 | 范围 |
+| --- | --- | --- |
+| `total_return` | 期末权益 / 期初权益 − 1 | ✅ M10 |
+| `trade_count` / `win_rate` | 成交笔数 / 盈利占比 | ✅ M10 |
+| `max_drawdown` | 权益曲线最大回撤（%） | ✅ M10 |
+| `profit_factor` | 总盈利 / 总亏损 | ✅ M10 |
+| `sharpe_ratio`（基础） | 由权益曲线逐期收益计算年化 Sharpe **比率** | ✅ M10（仅计算，非优化） |
+
+**禁止（属 M11/M12，DP-7）**：Sharpe/参数**优化**、网格搜索、遗传算法、ML 预测器、策略市场、多策略组合再平衡。
+
+### 3.6 风险一致性（D7）
+
+backtest 下 `RiskGate` + `FundSafetyContext` + `CircuitBreaker` **仍生效**（复用 M8 闭环，注入不改动）。
+理由：真实风控约束须贯穿回测，否则回测收益会因"无风控假象"而虚高（过拟合陷阱）。这即"**只替换 execution side**"的精确含义——风控/资金安全轴不变，仅把"下单→真实交易所"换成"下单→模拟撮合"。
+
+---
+
+## 4. 组合根接线（S8，扩展 ADR-016）
+
+`xpr/entry/bootstrap.py` 的 `start()`：原 `BACKTEST` 分支 `return` 改为注册 backtest 栈（与 ADR-016 预留一致，**不违反**其"禁止 OKX 组合"红线）：
+
+```python
+if self._mode is RuntimeMode.BACKTEST:
+    # ADR-016 扩展：注册独立 Backtest 端口（无 OKX / 无网络）
+    hist_adapter = HistoricalMarketDataAdapter(load_candles(...))
+    ledger = PositionLedger(starting_balance=...)
+    sim_broker = SimulationBroker(ledger, fee_rate=...)
+    sim_account = SimulationAccount(ledger, starting_balance=...)
+    self._container.register(MarketDataPort, hist_adapter)
+    self._container.register(OrderPort, sim_broker)
+    self._container.register(AccountPort, sim_account)
+    # 引擎 + 策略以 backtest 端口注入（同 M8/M9 构造，不改代码）
+    engine = TradingEngine(order=sim_broker, market=hist_adapter, account=sim_account, ...)
+    self._container.register(TradingEngine, engine)
+    # StrategyRunner 复用 M9 构造（market=hist_adapter）
+    runner = StrategyRunner(market=hist_adapter, engine=engine, config=strategy_config)
+    self._container.register(StrategyRunner, runner)
+    return   # 注意：此处 return 仍在 OKX 装配之前，ADR-016 红线保持
+```
+
+- 红线保持：`BACKTEST` 下**绝不**构造 `OKXRestClient` / `OKXWebSocketClient` / `Signer` / `aiohttp session`（ADR-016）。
+- `PAPER`/`LIVE` 分支：保持不变（OKX 三端口 + StrategyRunner + TradingEngine，M8/M9 已冻结）。
+- **职责分离（冻结，修正 3）**：`ApplicationBootstrap` **仅负责依赖装配**（注册 backtest 端口 + 引擎 + runner）；**回测执行生命周期由 `BacktestRunner.run()` 拥有**（驱动回放、收集产物、产出报告）。Bootstrap 不得变成业务调度器。
+- `xpr/adapters/backtest/__init__.py` 旧注释"M12 填充"在 10.1 实现时同步改为"M10 实现"，消除排期冲突。
+
+---
+
+## 5. Safety / Determinism（最高优先级）
+
+| 检查 | 要求 |
+| --- | --- |
+| 执行侧隔离 | backtest 适配器零 `import xpr.adapters.okx` / 零 `aiohttp` / 零 `websocket`（E5，grep 门禁） |
+| 确定性 | 同输入 → 同输出；无随机源（除可配置且默认关闭的滑点）、无实时时钟；事件时间取 K 线时间戳 |
+| 风控贯穿 | 回测仍经 `RiskGate` + `FundSafetyContext` + `CircuitBreaker`（D7），不得旁路 |
+| 无凭证 | backtest 无 `SecretProvider` 需求（E9）；组合根在 BACKTEST 下不读取 OKX 凭证 |
+| 域冻结 | `git diff xpr/domain/` 为空（E3）；`StrategyRunner`/`TradingEngine`/`Signal` 零修改（E1/E2/E4） |
+
+---
+
+## 6. Acceptance Criteria
+
+| ID | 验收标准 | 验证方式 |
+| --- | --- | --- |
+| AC1 | **执行侧替换**：BACKTEST 下注册 `HistoricalMarketDataPort`(`MarketDataPort`) + `SimulationBroker`(`OrderPort`) + `SimulationAccount`(`AccountPort`)；**不注册任何 OKX 适配器**（`grep -rn "xpr.adapters.okx" xpr/adapters/backtest/` = 0） | 集成测试 + grep 门禁 |
+| AC2 | **策略复用零漂移**：同一份 `StrategyRunner` 在 PAPER/LIVE（实盘行情）与 BACKTEST（历史行情）下运行，代码不依赖 `RuntimeMode` 分支判断 | 单元/集成测试（同 Runner 双模式） |
+| AC3 | **闭环复用**：Signal 经 `TradingEngine.on_signal` → `RiskGate` → `SimulationBroker.place_order`（mock/真实断言调用链），无旁路 | 集成测试（合成历史 K 线） |
+| AC4 | **Domain Freeze**：`git diff xpr/domain/` 为空；`StrategyRunner`/`TradingEngine`/`Signal` 字节级未改（E1/E2/E3/E4） | CI diff 门禁 + 代码评审 |
+| AC5 | **端口完整性**：`SimulationBroker` 实现 `OrderPort` 5 方法；`SimulationAccount` 实现 `AccountPort` 5 方法；`HistoricalMarketDataAdapter` 实现 `MarketDataPort` 订阅/流/历史方法 | 类型检查 + 单测 |
+| AC6 | **回测产物**：输出 `BacktestReport` 含 Trade Ledger（每笔成交）+ Equity Curve（权益快照）+ Metrics（§3.5 全部指标） | 集成测试断言字段 |
+| AC7 | **确定性**：同一历史输入两次运行 → `BacktestReport` 逐字段相等 | 集成测试（双跑比对） |
+| AC8 | **风控贯穿**：注入触发熔断/重复下单的 `client_order_id` → backtest 不下单（复用 M8 AC3/AC5 行为） | 集成测试 |
+| AC9 | **import-linter**：`use_cases/backtest` 仅依赖 domain+ports（+stdlib）；`adapters/backtest` 仅依赖 ports+domain（+stdlib）；无 `entry`/`infrastructure` 反向依赖 | import-linter 4 KEPT |
+| AC10 | **全量门禁**：ruff 0 / mypy --strict 0 / import-linter 4 KEPT / pytest 全绿 / 覆盖率 ≥90% | CI |
+| AC11 | **无预测型能力**：grep 确认无 `genetic`/`optimizer`/`parameter_search`/`ml_predict` 等优化型符号落入 M10（E8） | grep 门禁 |
+
+---
+
+## 7. ADR 决策
+
+- **新增 ADR-019（已裁决 ✅）**：*Backtest Execution Boundary*（回测执行边界）。
+  - 决策：① M10 复用 M8 `TradingEngine.on_signal` 闭环与 M9 `StrategyRunner`，**仅将执行侧端口实现替换为 backtest 变体**（SimulationBroker=OrderPort / SimulationAccount=AccountPort / HistoricalMarketDataAdapter=MarketDataPort），不修改策略层/交易核心/domain；② 回测须确定性（无随机/无实时时钟）；③ 风控/资金安全轴贯穿回测（D7）；④ 绩效指标仅计算型，优化/搜索/ML 属 M11/M12（DP-7）。
+  - 与既有 ADR 关系：ADR-005（RuntimeMode）/ ADR-016（组合根门控，BACKTEST 注册 backtest 端口）/ ADR-017（TradingEngine 职责边界，引擎零改）/ ADR-018（策略层边界 + D5 将 matcher/simulator/portfolio 划归 M10）共同构成「策略 → 信号 → 执行 → 回测验证」完整职责链。
+- 不新增运行模式枚举（ADR-005 足够）。
+
+---
+
+## 8. 治理纪律（沿用 M5–M9）
+
+| # | 纪律 | 依据 |
+| --- | --- | --- |
+| G-1 | **Domain 层只读（默认）**：M10 新类型落 `use_cases/backtest` + `adapters/backtest`；domain 改动须走 CDC 闸口 | `domain-frozen-v1.0` |
+| G-2 | 不引入预测型抽象/优化；仅做已证实需要的回测闭环（无参数搜索/ML） | `ADR-012` + DP-7 |
+| G-3 | 遵循 AI 红线（无 demo / 无 TODO / 分层 / 不硬编码密钥 / 不静默吞异常） | `00_AI_DEVELOPMENT_SPEC.md` |
+| G-4 | `use_cases`/`adapters` 仅依赖 `ports`/`domain`（+stdlib），反之禁止 | import-linter |
+| G-5 | 每个子步：编码 → ruff → mypy → import-linter → pytest → commit → tag | 项目纪律 |
+
+---
+
+## 9. 执行顺序（CDC Review PASS → Freeze 后）
+
+```
+Step 10.0  架构复核 PASS → 冻结契约，打 m10-start-v1.0        ← 含 DP-1~DP-7 决策落地
+   ↓
+Step 10.1  xpr/adapters/backtest/historical_market_data.py (S1, MarketDataPort 回放)
+   ↓
+Step 10.2  xpr/adapters/backtest/simulation_broker.py (S2, OrderPort 模拟撮合)
+   ↓
+Step 10.3  xpr/adapters/backtest/matching.py (S3, 确定性撮合)
+   ↓
+Step 10.4  xpr/use_cases/backtest/position_ledger.py (S4) + simulation_account.py (S5, AccountPort)
+   ↓
+Step 10.5  xpr/use_cases/backtest/backtest_runner.py (S6, 编排 + 历史回放驱动)
+   ↓
+Step 10.6  xpr/use_cases/backtest/metrics.py (S7, 绩效指标)
+   ↓
+Step 10.7  组合根接线：bootstrap.start() BACKTEST 分支注册 backtest 栈 (S8)
+   ↓
+Step 10.8  ADR-019（新增）+ CHANGELOG
+   ↓
+Step 10.9  全量门禁 (ruff / mypy / import-linter / pytest / coverage / AC1-AC11)
+   ↓
+Step 10.10 commit + tag m10-step10-complete-v1.0
+```
+
+---
+
+## 10. 冻结闸口勾选（提交 `m10-start-v1.0` 前由复核确认）
+
+- [x] §1 INCLUDES/EXCLUDES 已确认，无范围蔓延（尤其 E1/E2/E3/E4 不复用代码改动、E5 零 OKX 依赖、E7 不建 portfolio domain、E8 无优化型能力）
+- [x] §0 「Domain Freeze」约束被接受（新类型落 `use_cases/backtest` + `adapters/backtest`）
+- [x] §3.1 端口实现映射被接受（SimulationBroker=OrderPort / SimulationAccount=AccountPort / HistoricalMarketDataAdapter=MarketDataPort，依据端口 docstring + ADR-016/018）
+- [x] §3.6 风控贯穿（D7）被接受（回测仍经 RiskGate + FundSafetyContext + CircuitBreaker）
+- [x] §4 组合根 BACKTEST 分支改动被接受（替代 `return` 注册 backtest 端口，ADR-016 红线不变）
+- [x] §6 AC1–AC11 被接受
+- [x] §7 ADR-019 草案被接受（已裁决 ✅ 新增）
+- [x] 用户架构复核 PASS（Step 10.0 CDC Review PASS，2026-07-28）
+
+---
+
+## 11. 待复核决策点（DP，非预测型，仅冻结边界）
+
+### DP-1：回测是否复用 `TradingEngine` 还是另写引擎
+- 推荐：**复用 `TradingEngine.on_signal`**（依赖注入 backtest 端口），不另写回测引擎。依据：ADR-017（引擎职责边界）、ADR-018 D5（只替换执行侧）、OrderPort/AccountPort docstring 早已预留"回测模拟"实现。避免双引擎漂移。
+- 裁定：**✅ 采纳**——复用 `TradingEngine.on_signal`，禁止新增 `BacktestEngine`；保持唯一交易闭环（Signal → TradingEngine → OrderPort 实现），避免双引擎维护漂移。
+
+### DP-2：`PositionLedger` 是否实现 `AccountPort`，还是另写 `SimulationAccount`
+- 推荐：`PositionLedger`（应用层模拟账本）作为真相源；`SimulationAccount`（适配器）**实现 `AccountPort`** 委托账本（保持"适配器实现端口"分层，import-linter 合规）。
+- 裁定：**✅ 采纳**——`PositionLedger`（应用层模拟状态真相源）为真相源，`SimulationAccount`（适配器）**实现 `AccountPort`** 委托账本；禁止 `SimulationAccount` 自维护 Position（否则 AccountPort 吞掉业务状态）。
+
+### DP-3：撮合价格基准
+- 推荐：市价单以"当前回放 K 线 `close`"成交（事件时间语义）；限价单以触及价。滑点默认 0（E10 确定性）。
+- 裁定：**✅ 采纳**（加冻结限制）——市价单 fill=当前 `Candle.close`+slippage（默认 0）；限价单 Long 当 `candle.low<=limit`、Short 当 `candle.high>=limit` 成交。**禁止** order book replay / depth matching / maker queue / partial fill simulation（属未来 Execution Simulation，非本 Backtest Contract）。
+
+### DP-4：回测入口形态
+- 推荐：`BacktestRunner.run()` 为显式编排函数（非常驻服务）；由 CLI 子命令或测试驱动，不进入 `ApplicationBootstrap` 常驻生命周期（避免与 PAPER/LIVE 常驻混淆）。
+- 裁定：**✅ 采纳**——`BacktestRunner.run()` 为唯一回测入口，**不进入** `ApplicationBootstrap.start()` 常驻生命周期；Bootstrap 仅负责依赖装配（注册 runner），BacktestRunner 负责执行生命周期（CLI/测试驱动）。
+
+### DP-5：Trade Ledger / Equity Curve 数据源
+- 推荐：Trade Ledger 由 `PositionLedger.trades()` 提供；Equity Curve 由 `PositionLedger.equity_curve()` 提供；同时经 `EventStorePort` 落审计（复用 M8 事件流）。Metrics 消费二者。
+- 裁定：**✅ 采纳**——Trade Ledger 由 `PositionLedger.trades()`、Equity Curve 由 `PositionLedger.equity_curve()` 提供；Metrics 只读消费二者，禁止 Metrics 自读 Position/Order/Account。保持 `State → Ledger → Metrics` 单向。
+
+### DP-6：`domain/portfolio/` 是否本轮引入
+- 推荐：**不引入**（E7）。M10 仅在应用层 `PositionLedger` 维护模拟账本；portfolio 聚合（资金曲线/多标的组合）留待 M11/M14。
+- 裁定：**✅ 不引入**——`xpr/domain/portfolio/` 本轮不建；M10 仅在应用层 `PositionLedger` 维护模拟账本。portfolio 聚合留 M11 Portfolio Analysis / M14 Portfolio Domain。
+
+### DP-7：绩效指标范围
+- 推荐：仅计算型（§3.5）；**明确排除** Sharpe 优化 / 参数搜索 / 遗传 / ML / 策略市场 / 多策略组合（M11/M12）。
+- 裁定：**✅ 采纳排除**——仅计算型（§3.5）；明确禁止 optimizer / parameter_search / grid_search / genetic / ml_predictor / strategy discovery（属 M11/M12）。
+
+---
+
+## 12. 沿用技术债与观察
+
+- **OBS-M10-01（排期偏差）**：`xpr/adapters/backtest/__init__.py` 旧注释写"M12 填充"，但当前指令将回测提前到 M10（策略层 M9 之后才能回测，逻辑更合理）。实现 10.1 时同步将该注释改为"M10 实现"，消除排期冲突。
+- **OBS-M10-02（历史数据来源）**：`HistoricalMarketDataAdapter` 的数据加载器（DB/文件）依赖 M4 资源；M10 先支持最小内存/文件注入，真实 DB 接入留待 M10 后续或 M14 数据管线。
+- **TECH-DEBT-006/007**：沿用（M15/M14+ 处理），M10 不改。
+- **OBS-002**：RuntimeMode 枚举扩展压力；保持 ADR-005，M10 不引入新枚举。
+
+---
+
+## 13. 冻结记录（Freeze Record — Step 10.0）
+
+- **冻结日期**：2026-07-28
+- **复核结论**：CDC Review **PASS** ✅（用户架构复核）
+- **基底 tag**：`m9-step9-complete-v1.0`（0155804）
+- **本步 tag**：`m10-start-v1.0`
+
+### DP 裁决汇总（全部采纳/不引入）
+
+| DP | 议题 | 裁决 |
+| --- | --- | --- |
+| DP-1 | 复用 `TradingEngine` 还是另写引擎 | ✅ 复用 `TradingEngine.on_signal`，禁止 `BacktestEngine`；唯一交易闭环 |
+| DP-2 | `PositionLedger` vs `SimulationAccount` | ✅ `PositionLedger`（应用层真相源）+ `SimulationAccount`（实现 `AccountPort` 委托账本）；禁自维护 Position |
+| DP-3 | 撮合价格规则 | ✅ 采纳 + **冻结限制**：市价=close+slippage(0)；限价触及成交；**禁止** order book replay / depth matching / maker queue / partial fill |
+| DP-4 | 回测入口形态 | ✅ `BacktestRunner.run()` 唯一入口；不进 `ApplicationBootstrap` 常驻生命周期 |
+| DP-5 | Trade Ledger / Equity Curve 数据源 | ✅ 均来自 `PositionLedger`；Metrics 只读消费；`State → Ledger → Metrics` 单向 |
+| DP-6 | `domain/portfolio` 是否引入 | ✅ **不引入**；M10 仅应用层 `PositionLedger`；portfolio 留 M11/M14 |
+| DP-7 | 绩效指标范围 | ✅ 仅计算型；**禁止** optimizer / parameter_search / grid_search / genetic / ml_predictor / strategy discovery（M11/M12） |
+
+### 文字修正（本次 Freeze 落实）
+
+- **修正 1（§3.2 stream 顺序）**：`stream_candles` 必须按 **event timestamp 全局升序**产出全部 K 线（双周期混合单流）；**Adapter 不解释周期关系**，`StrategyRunner` 自行按 `Candle.interval` 维护滚动窗口。
+- **修正 2（§3.4 PositionTracker 表述）**：Backtest 下 `PositionTracker` 行为保持 **M8 原契约**；实际账户状态唯一来源 `SimulationAccount → PositionLedger`；`PositionTracker` 仅消费 `AccountPort`，**不**与账本双写。
+- **修正 3（§4 职责分离）**：`ApplicationBootstrap` **仅负责依赖装配**；回测执行生命周期由 `BacktestRunner.run()` 拥有，Bootstrap 不得变成业务调度器。
+
+### 新增 ADR
+
+- **ADR-019**：*Backtest Execution Boundary*（回测执行边界）—— 固化「复用 M8/M9 闭环、仅替换执行侧端口实现、回测确定性、风控贯穿、绩效仅计算型」的长期架构决策。详见 `docs/adr/ADR-019-backtest-execution-boundary.md`。

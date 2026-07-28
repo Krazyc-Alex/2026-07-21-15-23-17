@@ -150,6 +150,14 @@
   - **STATUS**：`COMPLETED`。
   - tag：`m9-step9-complete-v1.0`。
 
+- **M10 Step 10.0（2026-07-28）**：回测系统契约冻结（Backtest Contract Freeze）——文档型，零代码变更。
+  - **契约冻结**：`docs/M10_BACKTEST_CONTRACT.md` 由 DRAFT → **FROZEN**（Step 10.0 CDC Review PASS）；基底 `m9-step9-complete-v1.0`；本步 tag `m10-start-v1.0`。
+  - **DP 裁决（全部采纳/不引入）**：DP-1 复用 `TradingEngine.on_signal`（禁 `BacktestEngine`）；DP-2 `PositionLedger`(应用层真相源)+`SimulationAccount`(实现 `AccountPort`)；DP-3 撮合规则 + 冻结限制（禁 order book replay / depth matching / maker queue / partial fill）；DP-4 `BacktestRunner.run()` 唯一入口（不进常驻生命周期）；DP-5 Trade Ledger / Equity Curve 均来自 `PositionLedger`，Metrics 只读消费（`State → Ledger → Metrics` 单向）；DP-6 **不引入** `domain/portfolio/`；DP-7 绩效仅计算型（禁 optimizer / parameter_search / grid_search / genetic / ml_predictor / strategy discovery）。
+  - **3 处文字修正**：① `stream_candles` 按 event timestamp **全局升序**产出全部 K 线、Adapter 不解释周期关系（`StrategyRunner` 自行维护滚动窗口）；② Backtest 下 `PositionTracker` 保持 M8 原契约、状态唯一来源 `SimulationAccount → PositionLedger`、不双写；③ `ApplicationBootstrap` **仅负责依赖装配**、`BacktestRunner` 拥有执行生命周期（Bootstrap 非业务调度器）。
+  - **新增 ADR-019**：Backtest Execution Boundary——固化「复用 M8/M9 闭环、仅替换执行侧端口实现、回测确定性、风控贯穿、绩效仅计算型」长期架构决策（关联 ADR-016/017/018/013/005/012 + Domain Freeze G-1）。
+  - **门禁（文档型）**：markdown lint ALL PASS（契约 fences=12 / ADR-019 fences=2 / 无尾随空格 / 标题层级合规 / 引用路径均存在或属计划交付物）/ `git diff xpr/domain/` 空（G-1）/ **pytest 966 passed / 0 failures / 0 errors / 3 skipped → ALL GREEN**（无 coverage 干净跑，junit 解析佐证；rc=1 为 harness safe-delete 收尾钩子产物，非测试失败）。
+  - tag：`m10-start-v1.0`。
+
 ### Tech Debt (recorded)
 - **TECH-DEBT-008**（修复于 M8 Step 8.0）：OKX 凭证 env 命名漂移（`XPR_OKX__SECRET_KEY` / `XPR_OKX__PASSPHRASE` → `XPR_OKX__API_SECRET` / `XPR_OKX__API_PASSPHRASE`）已统一，源码 grep 归零（AC12）；实盘签名凭证查找恢复一致。
 - **TECH-DEBT-005**（部分落地于 M6 Step 6，沿用）：异步关闭 API `ApplicationBootstrap.shutdown_async()` 已存在；生产 CLI 与 Async Server 分流收口留待真实入口集成。

@@ -158,6 +158,15 @@
   - **门禁（文档型）**：markdown lint ALL PASS（契约 fences=12 / ADR-019 fences=2 / 无尾随空格 / 标题层级合规 / 引用路径均存在或属计划交付物）/ `git diff xpr/domain/` 空（G-1）/ **pytest 966 passed / 0 failures / 0 errors / 3 skipped → ALL GREEN**（无 coverage 干净跑，junit 解析佐证；rc=1 为 harness safe-delete 收尾钩子产物，非测试失败）。
   - tag：`m10-start-v1.0`。
 
+- **M10 Step 10.1（2026-07-29）**：HistoricalMarketDataAdapter 实现（S1，`MarketDataPort` 回放）。
+  - **交付**：新建 `xpr/adapters/backtest/historical_market_data.py`（`HistoricalMarketDataAdapter` 实现 `MarketDataPort`）+ 同步修正 `xpr/adapters/backtest/__init__.py` 旧注释「M12 填充」→「M10 实现」（消除排期冲突，OBS-M10-01）+ 新建单测 `tests/unit/adapters/backtest/test_historical_market_data.py`（13 例）。
+  - **核心设计**：构造接收 `Mapping[CandleInterval, Sequence[Candle]]`，各周期内部按 `open_time` 升序规整；双周期**合并为单一全局升序回放流**（次级键 `interval.value` 保证确定性 tie-break），`stream_candles()` 产出全部历史 K 线（适配器**不解释周期关系**，`StrategyRunner` 自行维护双周期滚动窗口，AC2 零策略漂移）；`fetch_historical_candles` 按 `[start,end]` 窗口 + 周期 + symbol 过滤并升序返回（对齐 OKX 语义）；`get_latest_tick` / `get_orderbook` 按端口契约返回 `None`；订阅仅做簿记（无副作用）。
+  - **确定性（E10）**：事件时间 = `Candle.open_time`，无随机源、无实时时钟；回放重复遍历结果逐字段一致（单测验证）。
+  - **执行侧隔离（E5 / AC1）**：`grep "xpr.adapters.okx\|aiohttp\|websocket" xpr/adapters/backtest/` = 0；`grep` 优化型符号（optimizer/genetic/parameter_search/...）= 0（E8 / AC11）。
+  - **Domain Freeze（E3 / AC4）**：`git diff xpr/domain/` 空（零改动）。
+  - **门禁（全绿）**：ruff 0 / mypy --strict 0（121 文件）/ import-linter 4 KEPT（Domain/UseCases/Adapters/Ports 全 KEPT）/ **pytest 979 collected = 976 passed + 3 skipped（docker，未改动），0 failed, 0 errors** / 新模块覆盖率 100%。
+  - tag：`m10-step10.1-historical-market-data-v1.0`。
+
 ### Tech Debt (recorded)
 - **TECH-DEBT-008**（修复于 M8 Step 8.0）：OKX 凭证 env 命名漂移（`XPR_OKX__SECRET_KEY` / `XPR_OKX__PASSPHRASE` → `XPR_OKX__API_SECRET` / `XPR_OKX__API_PASSPHRASE`）已统一，源码 grep 归零（AC12）；实盘签名凭证查找恢复一致。
 - **TECH-DEBT-005**（部分落地于 M6 Step 6，沿用）：异步关闭 API `ApplicationBootstrap.shutdown_async()` 已存在；生产 CLI 与 Async Server 分流收口留待真实入口集成。

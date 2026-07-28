@@ -134,6 +134,22 @@
   - **门禁（文档型）**：markdown lint PASS（fences=6 / 单 H1 / 无尾随空格 / 标题层级合规 / 引用路径均存在）/ `git diff xpr/domain/` 空（G-1）/ **pytest 963 passed + 3 skipped，0 failure 0 error**（junit 解析佐证；rc=1 为 harness safe-delete 收尾钩子产物，非测试失败）/ domain diff 空。
   - tag：`m9-step9.7-adr018-v1.0`。
 
+- **M9 Step 9.8（2026-07-28）**：M9 全量门禁（M9 Full Gate）——仅验证，零代码变更。
+  - **静态门禁**：ruff check 0（format `--check` 余 13 个历史存量文件，非本次引入，门禁基准 `ruff check=0` 满足）/ mypy --strict 0（120 文件）/ import-linter 4 KEPT（Domain 无外依赖 / UseCases 仅依赖 domain+ports / Adapters 合规 / Ports 无技术依赖）。
+  - **测试 + 覆盖率**：pytest **966 passed / 0 failures / 0 errors / 3 skipped → ALL GREEN**（无 coverage 干净复刻跑，rc=0；junit 解析佐证；`pytest --co` 收集数 966 与 9.7 完全一致）；覆盖率 **96.52%**（≥90%，与 9.6 基线一致，9.7/9.8 零代码变更）。
+    - 过程说明：首次带 `--cov` 跑时 harness safe-delete 垫片拦截 `os.remove('.coverage')` 致 pytest 在配置/收尾阶段崩溃，junit 出现 1 个 `pytest::internal` 伪错误（environment artifact，非真实测试）；覆盖率改由现有 `.coverage` 经 `coverage xml` 只读解析得 96.52%。
+  - **架构 AC（AC-M9-01~08）**：① strategy 层无执行依赖（仅 docstring 否定式字面，无 import/调用）；② domain diff 空（G-1）；③ `engine.start()→runner.start()` / `runner.stop()→engine.stop()` 顺序；④ `engine.on_signal(signal)` 唯一跨层出口；⑤ `if BACKTEST: return` 在 Runner 装配前；⑥ PAPER 默认安全路径（live 需显式 opt-in，未知环境抛 ValueError 不放行 LIVE，ADR-015）；⑦ 全仓 `StrategyPort` grep=0；⑧ 无 `StrategyContext`/`SignalContext`/`signal_id` 真实定义（仅 docstring 否定式字面）。
+  - **Git 检查**：`git status` 干净 / `git tag m9-*` 9.2~9.7 + `m9-start` 就位 / `git diff xpr/domain/` 空。
+
+- **M9 Milestone COMPLETE（2026-07-28）**：策略层里程碑收口（Step 9.9）——仅文档 + 提交 + 打 tag，零代码变更、不修改 Domain、不修改契约。
+  - **Contract Freeze**：`docs/M9_STRATEGY_LAYER_CONTRACT.md`（FROZEN，`m9-start-v1.0`，DP-1~DP-7 全 PASS）全程未改。
+  - **完成状态链**：9.1 StrategyConfig（3b513fc）/ 9.2 Indicators（cedbde4，`m9-step9.2-indicators-v1.0`）/ 9.3 TrendModel（a18cfcc，`m9-step9.3-trend-model-v1.0`）/ 9.4 SignalGenerator（ae2e94a，`m9-step9.4-signal-generator-v1.0`）/ 9.5 StrategyRunner（7483640，`m9-step9.5-strategy-runner-v1.0`）/ 9.6 Bootstrap Wiring（75021f2，`m9-step9.6-bootstrap-wiring-v1.0`）/ 9.7 ADR-018（080632e，`m9-step9.7-adr018-v1.0`）/ 9.8 Full Gate（PASS）。
+  - **最终架构**：`MarketDataPort → StrategyRunner（→ TrendModel（→ EMA/MACD Indicators）→ SignalGenerator）→ Domain Signal → TradingEngine.on_signal() → M8 RiskGate → OrderIntent → Execution`。
+  - **冻结约束保持**：Domain Freeze G-1（未修改）/ Strategy 层执行隔离 / Signal 唯一跨层契约 / 无 StrategyPort / 无 StrategyContext·SignalContext / 无 signal_id 扩展 / BACKTEST 隔离（ADR-016）/ PAPER 默认安全路径（ADR-015）/ M8·M9 边界（ADR-017·018）。
+  - **下一阶段**：M10 回测系统（Backtesting Engine）——保持 ADR-018 边界，仅将 M8 Execution 替换为模拟执行环境（`Historical MarketDataPort → StrategyRunner → Signal → Simulation Execution → Performance Analysis`），不重新设计策略层。
+  - **STATUS**：`COMPLETED`。
+  - tag：`m9-step9-complete-v1.0`。
+
 ### Tech Debt (recorded)
 - **TECH-DEBT-008**（修复于 M8 Step 8.0）：OKX 凭证 env 命名漂移（`XPR_OKX__SECRET_KEY` / `XPR_OKX__PASSPHRASE` → `XPR_OKX__API_SECRET` / `XPR_OKX__API_PASSPHRASE`）已统一，源码 grep 归零（AC12）；实盘签名凭证查找恢复一致。
 - **TECH-DEBT-005**（部分落地于 M6 Step 6，沿用）：异步关闭 API `ApplicationBootstrap.shutdown_async()` 已存在；生产 CLI 与 Async Server 分流收口留待真实入口集成。

@@ -26,6 +26,8 @@ class StrategyConfig:
     trend_interval: CandleInterval = CandleInterval.H1
     ema_fast_period: int = 12
     ema_slow_period: int = 26
+    # 1H 趋势过滤用的长期 EMA 周期（如 200）；定多/空偏向，门控 15m 入场方向。
+    trend_ema_period: int = 200
     macd_fast_period: int = 12
     macd_slow_period: int = 26
     macd_signal_period: int = 9

@@ -92,6 +92,15 @@
   - **Step 8.8 全量门禁**：ruff 0 / mypy --strict 0(115 文件) / import-linter 4 KEPT / **pytest 913 passed**(+38) / 覆盖率 **96.13%**（M8 模块全 100%）/ AC9 Domain-diff 空 / AC10 StrategyPort=0 / AC12 凭证命名=0。
   - **ADR-017** 新增：Trading Engine Responsibility Boundary（应用服务编排者；不拥有策略/行情/风控规则定义；不改 Domain；TradingEvent 暂留应用层），与 ADR-013 / ADR-016 形成 Risk→装配→职责决策链。
 
+- **M9 Step 9.3（2026-07-28）**：趋势模型实现（Trend Model）——`TrendModel` 应用层纯计算。
+  - **契约冻结**：`docs/M9_STRATEGY_LAYER_CONTRACT.md`（FROZEN，`m9-start-v1.0`，DP-1~DP-7 全 PASS）。Step 9.3 仅消费双周期 `Candle` 窗口 + 9.2 EMA 纯函数，输出 `TrendDecision`，**不生成 `Signal`**，不触碰 `TradingEngine`/`OrderRequest`/`RiskGate`/`Position`/`MarketDataPort`（趋势判断 ≠ 信号生成 ≠ 执行）。
+  - **新增类型**：`TrendDecision`（`frozen`：`direction: SignalDirection` / `strength: Decimal` / `reason: str`），复用 domain `SignalDirection`，不另立方向枚举。
+  - **双周期规则**：1H EMA200 趋势过滤（`close > EMA` → 上行偏向 / `<` → 下行偏向，以 `SignalDirection.LONG/SHORT` 承载）；15m EMA12/EMA26 入场交叉（快线 > 慢线 → 多头 / `<` → 空头）；合成 H1 上行+M15 多头 → LONG、H1 下行+M15 空头 → SHORT、其余 → NEUTRAL（抑制下发）。
+  - **强度**：基于 15m EMA 偏离度 `|fast - slow| / close` 经 `strength_scale` 归一化并夹取 [0, 1]（新增 `StrategyConfig.trend_ema_period: int = 200`，应用层 additive、非破坏性）。
+  - **失败安全**：任一窗口不足（EMA 无法播种）→ 返回 NEUTRAL（强度 0，reason 说明），绝不抛异常、绝不崩溃（Runner 不应因行情刚启动而挂掉）。
+  - **门禁**：ruff 0 / mypy --strict 0(118 文件) / import-linter 4 KEPT / **pytest 938 passed**(+13, 3 skipped docker-gated) / `trend_model` 覆盖率 **100%** / AC-TM-01(`OrderPort` grep=0)·AC-TM-02(无 `Signal(`)·AC-TM-03(domain diff 空) 全 PASS。
+  - tag：`m9-step9.3-trend-model-v1.0`。
+
 ### Tech Debt (recorded)
 - **TECH-DEBT-008**（修复于 M8 Step 8.0）：OKX 凭证 env 命名漂移（`XPR_OKX__SECRET_KEY` / `XPR_OKX__PASSPHRASE` → `XPR_OKX__API_SECRET` / `XPR_OKX__API_PASSPHRASE`）已统一，源码 grep 归零（AC12）；实盘签名凭证查找恢复一致。
 - **TECH-DEBT-005**（部分落地于 M6 Step 6，沿用）：异步关闭 API `ApplicationBootstrap.shutdown_async()` 已存在；生产 CLI 与 Async Server 分流收口留待真实入口集成。

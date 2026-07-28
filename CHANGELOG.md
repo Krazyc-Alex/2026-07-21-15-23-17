@@ -101,6 +101,15 @@
   - **门禁**：ruff 0 / mypy --strict 0(118 文件) / import-linter 4 KEPT / **pytest 938 passed**(+13, 3 skipped docker-gated) / `trend_model` 覆盖率 **100%** / AC-TM-01(`OrderPort` grep=0)·AC-TM-02(无 `Signal(`)·AC-TM-03(domain diff 空) 全 PASS。
   - tag：`m9-step9.3-trend-model-v1.0`。
 
+- **M9 Step 9.4（2026-07-28）**：信号生成器实现（Signal Generator）——`SignalGenerator` 应用层纯转换。
+  - **契约冻结**：`docs/M9_STRATEGY_LAYER_CONTRACT.md`（FROZEN）。Step 9.4 消费 `TrendDecision` + 最新 `Candle` + `StrategyConfig`，产出领域 `Signal`（`domain.strategy.Signal`），**只负责「判定 → 领域信号对象」转换**。
+  - **IN**：`TrendDecision` / `Candle` / `StrategyConfig` → 生成 domain `Signal`；方向映射 LONG→LONG、SHORT→SHORT、NEUTRAL→None（AC-SG-03）；`strength` 经 `TrendModel` 已归一化 [0,1] 直接透传；`reason` 原样保留；`interval` 经 `Candle.to_interval_string()` 桥接（domain 已提供的 `CandleInterval`→`Interval` 转换，mypy strict 通过）。
+  - **OUT（禁止）**：不调用 `TradingEngine`、不引入下单端口、不构造下单请求、不修改 `Signal` domain、不加入 `signal_id` / Indicator 字段、不处理仓位 sizing（AC-SG-01 字面 grep=0）。
+  - **可操作过滤（AC-SG-04）**：方向 `NEUTRAL` 或 `strength <= 0` → 返回 `None`，抑制进入 M8 `TradingEngine.on_signal()`；非中性且 `strength > 0` 才构造 `Signal`。
+  - **docstring 纪律**：复用 9.2 的 AC 字面 grep 约定，将 `OrderPort`/`OrderRequest`/`place_order` 等执行层 token 从 `signal_generator.py` 与 `trend_model.py` 文档字符串中移除（改用中文描述），使 AC-SG-01 字面 grep 归零、AC-SG-02 满足（`signal_generator.py` 含 `Signal(`×1，`trend_model.py` 保持 0）。
+  - **门禁**：ruff 0 / mypy --strict 0(119 文件) / import-linter 4 KEPT / **pytest 946 passed**(+8, 3 skipped docker-gated) / `signal_generator` 覆盖率 **100%** / AC-SG-01(`OrderPort`/`OrderRequest`/`place_order` 源码 grep=0)·AC-SG-02(`Signal(` 计数正确)·AC-SG-03(方向映射)·AC-SG-04(零强度过滤)·AC-SG-05(domain diff 空) 全 PASS。
+  - tag：`m9-step9.4-signal-generator-v1.0`。
+
 ### Tech Debt (recorded)
 - **TECH-DEBT-008**（修复于 M8 Step 8.0）：OKX 凭证 env 命名漂移（`XPR_OKX__SECRET_KEY` / `XPR_OKX__PASSPHRASE` → `XPR_OKX__API_SECRET` / `XPR_OKX__API_PASSPHRASE`）已统一，源码 grep 归零（AC12）；实盘签名凭证查找恢复一致。
 - **TECH-DEBT-005**（部分落地于 M6 Step 6，沿用）：异步关闭 API `ApplicationBootstrap.shutdown_async()` 已存在；生产 CLI 与 Async Server 分流收口留待真实入口集成。

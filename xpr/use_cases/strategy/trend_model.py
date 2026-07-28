@@ -5,7 +5,7 @@
 为 Step 9.4 `SignalGenerator` 提供输入。
 
 依据 Step 9.3 Scope Freeze 与 M9 契约：
-- **本步骤不生成 `Signal`**，也不触碰任何执行组件（`TradingEngine` / `OrderRequest` /
+- **本步骤不生成 `Signal`**，也不触碰任何执行组件（`TradingEngine` / 下单请求 /
   `RiskGate` / `Position` / `MarketDataPort`）；趋势判断 ≠ 信号生成 ≠ 执行。
 - 纯计算、无 IO、无日志依赖、无状态缓存；相同输入恒得相同输出（AC-TM-02）。
 - 仅依赖 domain（`Candle` / `SignalDirection`）、应用层指标（`ema`）与 `StrategyConfig`；

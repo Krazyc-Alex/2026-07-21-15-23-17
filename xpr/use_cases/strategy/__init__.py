@@ -4,5 +4,6 @@
 """
 
 from xpr.use_cases.strategy.config import StrategyConfig
+from xpr.use_cases.strategy.indicators import MACDValue, ema, macd
 
-__all__ = ["StrategyConfig"]
+__all__ = ["StrategyConfig", "MACDValue", "ema", "macd"]

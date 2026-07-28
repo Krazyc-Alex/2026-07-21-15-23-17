@@ -8,6 +8,7 @@ TradingEngine 组合 Order/MarketData/Account/Risk 四端口 + Repository/Notifi
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from decimal import Decimal
 from uuid import uuid4
@@ -112,12 +113,17 @@ class TradingEngine:
         return self._paused
 
     async def start(self) -> None:
-        """启动引擎：置运行标志并依据 AccountPort 对账持仓投影。"""
+        """启动引擎：置运行标志并异步对账持仓投影。
+
+        对账（AccountPort 私有接口）改为后台任务，启动不阻塞、不在启动阶段
+        发起任何网络请求（M7 约束）；引擎立即进入 running 态以接收信号，
+        持仓投影在连接可用后异步补齐（per-signal 对账同样兜底，依据 ADR-017）。
+        """
         if self._running:
             return
         self._running = True
         self._paused = False
-        await self._reconcile_positions()
+        asyncio.create_task(self._reconcile_positions())
 
     async def stop(self) -> None:
         """停止引擎：置非运行标志并落 EngineStopped 事件。"""
@@ -181,7 +187,10 @@ class TradingEngine:
         try:
             request.validate()
         except InvalidOrderRequestError as exc:
-            _logger.error("OrderRequest 校验失败，不下单", extra={"symbol": str(intent.symbol), "error": str(exc)})
+            _logger.error(
+                "OrderRequest 校验失败，不下单",
+                extra={"symbol": str(intent.symbol), "error": str(exc)},
+            )
             self._fund_safety.unregister_order(intent.client_order_id)
             return
 
@@ -197,7 +206,9 @@ class TradingEngine:
         try:
             order_result = await self._order.place_order(request)
         except Exception as exc:  # 端口异常（fund-safety 红线：不冒泡、不静默）
-            _logger.error("place_order 抛出异常", extra={"symbol": str(intent.symbol), "error": str(exc)})
+            _logger.error(
+                "place_order 抛出异常", extra={"symbol": str(intent.symbol), "error": str(exc)}
+            )
             await self._notifier.send_risk_alert("order_exception", f"place_order 异常: {exc}")
             await self._emit_event(
                 OrderRejected(
@@ -211,7 +222,10 @@ class TradingEngine:
 
         if isinstance(order_result, Failure):
             err = order_result.error
-            _logger.error("下单失败（端口返回 Failure）", extra={"symbol": str(intent.symbol), "error": str(err)})
+            _logger.error(
+                "下单失败（端口返回 Failure）",
+                extra={"symbol": str(intent.symbol), "error": str(err)},
+            )
             await self._notifier.send_risk_alert("order_failure", f"place_order 失败: {err}")
             await self._emit_event(
                 OrderRejected(
@@ -229,7 +243,10 @@ class TradingEngine:
         try:
             await self._repository.save(order)
         except Exception as exc:
-            _logger.error("订单持久化失败", extra={"client_order_id": str(intent.client_order_id), "error": str(exc)})
+            _logger.error(
+                "订单持久化失败",
+                extra={"client_order_id": str(intent.client_order_id), "error": str(exc)},
+            )
 
         action = self._action_label(intent)
         await self._emit_event(
@@ -341,4 +358,6 @@ class TradingEngine:
         try:
             await self._event_store.append_event(event)
         except Exception as exc:
-            _logger.error("事件落库失败", extra={"event_type": type(event).__name__, "error": str(exc)})
+            _logger.error(
+                "事件落库失败", extra={"event_type": type(event).__name__, "error": str(exc)}
+            )

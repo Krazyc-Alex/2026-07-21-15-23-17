@@ -13,11 +13,13 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from xpr.domain.market.candle import Candle
 from xpr.domain.shared.environment import RuntimeMode
 from xpr.entry.bootstrap import ApplicationBootstrap
 from xpr.ports.account_port import AccountPort
@@ -46,7 +48,30 @@ def test_paper_e2e_registers_ports_and_simulated(monkeypatch: pytest.MonkeyPatch
         recorded.append(str(url))
         raise AssertionError(f"启动阶段不应发起网络请求: {url}")
 
-    with patch("aiohttp.ClientSession._request", _spy_request):
+    # 隔离行情订阅的网络连接（M9 9.6 runner.start() 会订阅 15m+1h 双周期，
+    # 订阅走 WS 连接，单元/集成冒烟下不应真实联网；引擎持仓对账已改为启动后
+    # 后台任务，启动阶段不触发 /private 请求）。订阅/流被替换为安全空实现。
+    async def _empty_candle_stream() -> AsyncIterator[Candle]:
+        return
+        yield  # pragma: no cover - 使函数成为异步生成器
+
+    with (
+        patch("aiohttp.ClientSession._request", _spy_request),
+        patch(
+            "xpr.adapters.okx.ws_client.OKXWebSocketClient.subscribe_candles",
+            new=AsyncMock(),
+        ),
+        patch(
+            "xpr.adapters.okx.ws_client.OKXWebSocketClient.stream_candles",
+            new=lambda self: _empty_candle_stream(),
+        ),
+        # 持仓对账为启动后后台任务，事件循环调度到它时仍会走私有 REST；
+        # 冒烟测试同样隔离该入口（补丁层短路，不触碰传输层 spy）。
+        patch(
+            "xpr.adapters.okx.rest_client.OKXRestClient.get_all_positions",
+            new=AsyncMock(return_value=[]),
+        ),
+    ):
         asyncio.run(bs.start())
 
     # AC：启动阶段无网络请求（无 /private/、无订单）

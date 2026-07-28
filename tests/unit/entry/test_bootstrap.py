@@ -25,6 +25,8 @@ from xpr.infrastructure.logging.configurator import LoggingConfigurator
 from xpr.ports.account_port import AccountPort
 from xpr.ports.market_data_port import MarketDataPort
 from xpr.ports.order_port import OrderPort
+from xpr.use_cases.strategy.runner import StrategyRunner
+from xpr.use_cases.trading.engine import TradingEngine
 
 
 class TestEnvironmentToMode:
@@ -144,8 +146,10 @@ class TestApplicationBootstrap:
         assert engine_first is engine_second
         bootstrap.shutdown()
 
-    def test_start_registers_okx_ports(self, config_dir: Path, env_file: Path) -> None:
-        """start 注册 OKX 三端口适配器（M5，C9 组合根）。
+    def test_start_registers_okx_ports(
+        self, config_dir: Path, env_file: Path, network_isolated_okx: None
+    ) -> None:
+        """start 注册 OKX 三端口适配器（M5，C9 组合根）与 M9 策略闭环。
 
         start 为异步方法，必须在运行中的事件循环内调用；shutdown 为同步外部
         API（依据 M3 契约），应在循环外调用。故整段逻辑放在单一 asyncio.run 内，
@@ -167,14 +171,20 @@ class TestApplicationBootstrap:
             # 行情端口是组合 rest + ws 的 OKXMarketDataAdapter（C9）。
             assert isinstance(market, OKXMarketDataAdapter)
 
+            # M9（9.6）：TradingEngine 与 StrategyRunner 随 PAPER 模式注册到 DI。
+            assert bootstrap.container.has(TradingEngine) is True
+            assert bootstrap.container.has(StrategyRunner) is True
+
             # 在循环内释放真实 aiohttp 会话（对应 shutdown 的异步部分）。
-            await bootstrap._dispose_resources()
-            bootstrap.container.clear()
+            await bootstrap.shutdown_async()
             assert bootstrap.container.has(OrderPort) is False
+            assert bootstrap.container.has(StrategyRunner) is False
 
         asyncio.run(_run())
 
-    def test_start_is_idempotent(self, config_dir: Path, env_file: Path) -> None:
+    def test_start_is_idempotent(
+        self, config_dir: Path, env_file: Path, network_isolated_okx: None
+    ) -> None:
         """start 幂等：重复调用不重复创建资源（依据 ARCH-066 单例）。"""
 
         async def _run() -> None:
@@ -182,11 +192,13 @@ class TestApplicationBootstrap:
             bootstrap.configure()
             await bootstrap.start()
             order_first = bootstrap.container.resolve(OrderPort)
+            runner_first = bootstrap.container.resolve(StrategyRunner)
             await bootstrap.start()
             order_second = bootstrap.container.resolve(OrderPort)
+            runner_second = bootstrap.container.resolve(StrategyRunner)
             assert order_first is order_second
-            await bootstrap._dispose_resources()
-            bootstrap.container.clear()
+            assert runner_first is runner_second
+            await bootstrap.shutdown_async()
 
         asyncio.run(_run())
 

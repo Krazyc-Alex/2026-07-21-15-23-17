@@ -117,6 +117,14 @@
   - **生命周期（AC-RUNNER-05）**：`start()` 订阅双周期 + 起任务（幂等）；`stop()` 取消任务 + 退订；测试覆盖有限流自然结束与无限流取消两种路径，断言无后台任务泄漏。
   - **门禁**：ruff 0 / mypy --strict 0(120 文件) / import-linter 4 KEPT / **pytest 958 passed**(+12, 3 skipped docker-gated) / `runner` 覆盖率 **100%** / AC-RUNNER-01..05 全 PASS / domain diff 空。
   - tag：`m9-step9.5-strategy-runner-v1.0`。
+- **M9 Step 9.6（2026-07-28）**：Bootstrap 组合根接线（Strategy Wiring）——`ApplicationBootstrap.start()` 装配 `StrategyRunner` 并纳入生命周期管理，PAPER/LIVE 策略闭环自启动。
+  - **装配（AC-BS-01/02）**：仅 PAPER/LIVE 模式装配（BACKTEST 在 OKX 装配前已提前 return，ADR-016 复用，策略接线零额外分支）；组合根构造 `StrategyConfig`（`symbol=Symbol(config.trading.symbol)`）、`StrategyRunner(market=adapters.market, engine=engine, config=...)` 并注册 DI 容器；依赖全部构造器注入，Runner 不自行解析容器。
+  - **生命周期（AC-BS-04）**：启动顺序 `engine.start()` → `runner.start()`（先启引擎再消费行情）；`shutdown_async()` 逆序 `runner.stop()` → `engine.stop()`（先停信号源再停引擎）。
+  - **M7 红线保持**：`TradingEngine.start()` 由同步 await 对账改为后台任务 `asyncio.create_task(_reconcile_positions())`——启动阶段不发起任何网络请求（含 /private/），`test_paper_e2e` 传输层 spy 断言 `recorded == []` 保持成立。
+  - **无密钥（AC-BS-03）**：bootstrap 无任何硬编码凭证字面（grep=0），密钥仍经 `EnvSecretProvider` 注入。
+  - **测试隔离**：`tests/unit/entry/conftest.py` 新增 `network_isolated_okx` fixture（patch WS `subscribe_candles`/`stream_candles` + REST `get_all_positions` 为安全空实现），`test_cli.py` 生命周期用例与 `test_bootstrap.py` PAPER 用例挂载；`test_paper_e2e.py` 同步隔离双周期订阅与后台对账；新增 `test_bootstrap_strategy_wiring.py`（AC-BS-01 运行时模式 / AC-BS-02 DI 注入 / AC-BS-04 停机顺序）。
+  - **门禁**：ruff 0 / mypy --strict 0(120 文件) / import-linter 4 KEPT / **pytest 963 passed**(+5, 3 skipped docker-gated) / 总覆盖率 **96.52%** / AC-BS-01..05 全 PASS / domain diff 空。
+  - tag：`m9-step9.6-bootstrap-wiring-v1.0`。
 
 ### Tech Debt (recorded)
 - **TECH-DEBT-008**（修复于 M8 Step 8.0）：OKX 凭证 env 命名漂移（`XPR_OKX__SECRET_KEY` / `XPR_OKX__PASSPHRASE` → `XPR_OKX__API_SECRET` / `XPR_OKX__API_PASSPHRASE`）已统一，源码 grep 归零（AC12）；实盘签名凭证查找恢复一致。

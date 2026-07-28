@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import os
+from collections.abc import AsyncIterator
 from pathlib import Path
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from xpr.domain.market.candle import Candle
 from xpr.infrastructure.logging.configurator import LoggingConfigurator
 
 # 默认 YAML 配置内容（与 config conftest 一致）
@@ -153,3 +156,35 @@ def restore_logging() -> object:
     """每个测试后重置日志系统，防止 ApplicationBootstrap 配置的日志状态泄漏。"""
     yield
     LoggingConfigurator.reset()
+
+
+async def _empty_candle_stream() -> AsyncIterator[Candle]:
+    """空 K 线异步流（隔离 runner.start() 的真实 WS 流，避免测试联网）。"""
+    return
+    yield  # pragma: no cover - 使函数成为异步生成器
+
+
+@pytest.fixture
+def network_isolated_okx():
+    """隔离 OKX 网络：将行情订阅 / 流 / 持仓对账替换为安全空实现。
+
+    M9 9.6 后 ``bootstrap.start()`` 会调用 ``engine.start()``（持仓对账，已改为
+    启动后后台任务）与 ``runner.start()``（订阅 15m+1h 双周期行情，走 WS 连接）。
+    单元/冒烟测试不应真实联网，故将这两处网络入口替换为 no-op / 空流；真实
+    OKX 适配器仍被构造（用于验证端口注册与 DI 注入），仅网络调用被拦截。
+    """
+    with (
+        patch(
+            "xpr.adapters.okx.ws_client.OKXWebSocketClient.subscribe_candles",
+            new=AsyncMock(),
+        ),
+        patch(
+            "xpr.adapters.okx.ws_client.OKXWebSocketClient.stream_candles",
+            new=lambda self: _empty_candle_stream(),
+        ),
+        patch(
+            "xpr.adapters.okx.rest_client.OKXRestClient.get_all_positions",
+            new=AsyncMock(return_value=[]),
+        ),
+    ):
+        yield

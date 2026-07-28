@@ -9,6 +9,7 @@ M4 阶段集成数据库（AsyncEngine + SessionFactory）与 Redis 客户端。
 from __future__ import annotations
 
 import asyncio
+from contextlib import suppress
 from pathlib import Path
 
 import aiohttp
@@ -28,6 +29,7 @@ from xpr.domain.fund_safety.safety_context import FundSafetyContext
 from xpr.domain.order.entities import Order
 from xpr.domain.order.value_objects import MarginMode
 from xpr.domain.shared.environment import RuntimeMode
+from xpr.domain.shared.types import Symbol
 from xpr.infrastructure.config import ConfigLoader, SystemConfig
 from xpr.infrastructure.config.secrets import EnvSecretProvider
 from xpr.infrastructure.di.container import DIContainer
@@ -38,6 +40,8 @@ from xpr.ports.notification_port import NotificationPort
 from xpr.ports.order_port import OrderPort
 from xpr.ports.repository_port import EventStorePort, RepositoryPort
 from xpr.ports.risk_port import RiskPort
+from xpr.use_cases.strategy.config import StrategyConfig
+from xpr.use_cases.strategy.runner import StrategyRunner
 from xpr.use_cases.trading.config import TradingEngineConfig
 from xpr.use_cases.trading.engine import TradingEngine
 from xpr.use_cases.trading.position_tracker import PositionTracker
@@ -136,6 +140,10 @@ class ApplicationBootstrap:
         # 依据 TDS-190~193：初始化日志系统
         LoggingConfigurator.configure(self._config.logging)
 
+        # M9（9.6）：策略执行闭环句柄（start 中装配，shutdown_async 中按序释放）
+        self._trading_engine: TradingEngine | None = None
+        self._strategy_runner: StrategyRunner | None = None
+
     @property
     def environment(self) -> str:
         """运行环境名称。"""
@@ -197,9 +205,7 @@ class ApplicationBootstrap:
             return
         # ADR-016：回测模式禁止装配 OKX 适配器（无外部依赖、无连接、无资源）
         if self._mode is RuntimeMode.BACKTEST:
-            _logger.info(
-                "backtest 模式：跳过 OKX 适配器装配（ADR-016 Composition Gate）"
-            )
+            _logger.info("backtest 模式：跳过 OKX 适配器装配（ADR-016 Composition Gate）")
             return
 
         okx_config = self._config.okx
@@ -247,6 +253,22 @@ class ApplicationBootstrap:
             position_tracker=position_tracker,
         )
         self._container.register(TradingEngine, engine)
+
+        # M9（9.6）：策略执行闭环组合根 —— 仅 PAPER/LIVE（BACKTEST 已在上方 return，ADR-016）。
+        # 生命周期顺序：engine.start() 必须先于 runner.start()，因为 runner 消费行情后会
+        # 推送 ``engine.on_signal``，引擎须已 ready（依据 M9 契约生命周期顺序）。
+        await engine.start()
+        strategy_config = StrategyConfig(symbol=Symbol(self._config.trading.symbol))
+        strategy_runner = StrategyRunner(
+            market=adapters.market,
+            engine=engine,
+            config=strategy_config,
+        )
+        self._trading_engine = engine
+        self._strategy_runner = strategy_runner
+        self._container.register(StrategyRunner, strategy_runner)
+        await strategy_runner.start()
+
         if self._mode is RuntimeMode.LIVE:
             _logger.critical(
                 "LIVE 模式暂用最小内存 adapter 占位（C3 红线）："
@@ -303,11 +325,18 @@ class ApplicationBootstrap:
         释放顺序与 ``shutdown()`` 一致：DB 引擎 → Redis → WS 断开 + 会话关闭
         （C9，ADR-014）→ 日志系统 → DI 容器清空。
         """
-        if (
-            self._engine is not None
-            or self._redis is not None
-            or self._okx_session is not None
-        ):
+        # M9（9.6）：按生命周期逆序释放策略闭环 —— runner.stop() 先于 engine.stop()
+        # （依据 AC-BS-04：停止顺序与启动顺序相反，先停行情消费再停引擎，防止卸载时漏信号）。
+        if self._strategy_runner is not None:
+            with suppress(Exception):
+                await self._strategy_runner.stop()
+            self._strategy_runner = None
+        if self._trading_engine is not None:
+            with suppress(Exception):
+                await self._trading_engine.stop()
+            self._trading_engine = None
+
+        if self._engine is not None or self._redis is not None or self._okx_session is not None:
             await self._dispose_resources()
         LoggingConfigurator.shutdown()
         self._container.clear()

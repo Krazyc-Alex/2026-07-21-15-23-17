@@ -145,6 +145,7 @@ class TestPaperSafetyGate:
 class TestSecretProviderInjection:
     """SecretProvider 由组合根创建并注入工厂（AC6）。"""
 
+    @pytest.mark.usefixtures("network_isolated_okx")
     def test_composition_root_creates_and_injects_secret_provider(
         self, config_dir: Path, env_file: Path
     ) -> None:
@@ -215,6 +216,7 @@ class TestSignalHandlers:
 class TestServeLifecycle:
     """_serve_until_stop 生命周期（configure + start + shutdown_async，C9）。"""
 
+    @pytest.mark.usefixtures("network_isolated_okx")
     def test_serve_until_stop_releases_resources(
         self, config_dir: Path, env_file: Path
     ) -> None:

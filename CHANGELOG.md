@@ -125,6 +125,14 @@
   - **测试隔离**：`tests/unit/entry/conftest.py` 新增 `network_isolated_okx` fixture（patch WS `subscribe_candles`/`stream_candles` + REST `get_all_positions` 为安全空实现），`test_cli.py` 生命周期用例与 `test_bootstrap.py` PAPER 用例挂载；`test_paper_e2e.py` 同步隔离双周期订阅与后台对账；新增 `test_bootstrap_strategy_wiring.py`（AC-BS-01 运行时模式 / AC-BS-02 DI 注入 / AC-BS-04 停机顺序）。
   - **门禁**：ruff 0 / mypy --strict 0(120 文件) / import-linter 4 KEPT / **pytest 963 passed**(+5, 3 skipped docker-gated) / 总覆盖率 **96.52%** / AC-BS-01..05 全 PASS / domain diff 空。
   - tag：`m9-step9.6-bootstrap-wiring-v1.0`。
+- **M9 Step 9.7（2026-07-28）**：ADR-018 策略层边界与 Signal 生命周期正式落档（文档型，零代码变更）。
+  - **Decision 1 — Strategy Layer 职责边界**：策略层（`xpr/use_cases/strategy/`）单向为「信号生产者」，可 consume `MarketDataPort` / 计算指标 / 评估趋势 / 生成 `Signal`；禁止 `OrderPort` / `OrderRequest` / `place_order` / `RiskGate` / 持仓管理。与 ADR-017（引擎不拥有信号产生）对称咬合。
+  - **Decision 2 — Signal 生命周期（最小）**：`Signal`（`xpr/domain/strategy/signal.py`，M9 未改）字段固定为 `symbol/direction/strength/interval/close_price/timestamp/reason`；不增加 `signal_id` / `expiry` / event wrapper / `SignalContext`（避免预测型设计）。
+  - **Decision 3 — Indicator Boundary**：指标实现定位于 `xpr/use_cases/strategy/indicators.py`（应用层纯函数），非 `xpr/domain/strategy/`；与 Domain Freeze G-1 一致，domain 零改动。
+  - **Decision 4 — StrategyBase 历史兼容**：`StrategyBase`（`xpr/domain/strategy/base.py`，legacy）直接返回 `OrderRequest | None`，绕过 M8 `RiskGate` 闭环；M9 标记 legacy 不路由，当前路径为 `StrategyRunner`；迁移须 CDC（ADR-011）+ 新 ADR，不修改 domain。
+  - **Decision 5 — Backtest Compatibility**：`BACKTEST` 仍由 ADR-016 守卫不装配 `StrategyRunner`；M9 不含 matcher / simulator / portfolio accounting（属 M10）；冻结衔接点 `Historical MarketDataPort → StrategyRunner → Signal → Simulation Execution`。
+  - **门禁（文档型）**：markdown lint PASS（fences=6 / 单 H1 / 无尾随空格 / 标题层级合规 / 引用路径均存在）/ `git diff xpr/domain/` 空（G-1）/ **pytest 963 passed + 3 skipped，0 failure 0 error**（junit 解析佐证；rc=1 为 harness safe-delete 收尾钩子产物，非测试失败）/ domain diff 空。
+  - tag：`m9-step9.7-adr018-v1.0`。
 
 ### Tech Debt (recorded)
 - **TECH-DEBT-008**（修复于 M8 Step 8.0）：OKX 凭证 env 命名漂移（`XPR_OKX__SECRET_KEY` / `XPR_OKX__PASSPHRASE` → `XPR_OKX__API_SECRET` / `XPR_OKX__API_PASSPHRASE`）已统一，源码 grep 归零（AC12）；实盘签名凭证查找恢复一致。

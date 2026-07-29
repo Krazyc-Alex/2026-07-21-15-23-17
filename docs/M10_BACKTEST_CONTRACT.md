@@ -934,3 +934,41 @@ mark:       Position.unrealized_pnl = 方向化(price − entry) × size
 
 - **零代码变更**：本步为契约冻结，未触及 `xpr/` 任何源码；`git diff xpr/domain/` 为空。
 - **下一步**：Step 10.5.2 实现 `BacktestRunner` + `PriceFeedProtocol` + 单测（含 DP-24 对 `StrategyRunner` 的最小改名）→ 门禁 → commit + tag `m10-step10.5-backtest-runner-v1.0`。
+
+## 18. Step 10.6 Contract Freeze（Metrics 绩效指标边界）
+
+### 18.1 Scope Freeze（仅 Step 10.6）
+
+本步**仅冻结 Metrics 绩效指标边界契约**，零代码变更（实现见 10.6.2）。冻结：
+
+- `MetricsCalculator.calculate(result: BacktestResult) -> BacktestMetrics`（use_cases 内纯函数）。
+- `ClosedTrade` 应用层结果类型（domain 零改，G-1）。
+- `PositionLedger.closed_trades()` 新增访问器（owner 暴露已实现盈亏，OBS-10.6-01）。
+- `BacktestResult.closed_trades` 加法字段（DP-27 修订：原 `equity_curve`/`fills` 之上扩展 `closed_trades`）。
+- 数值约定（DP-32）：total return / max drawdown / sharpe / win rate / profit factor / avg win / avg loss 公式与边界。
+
+明确**不**在本步引入：domain 修改（G-1）、执行链变更（TradingEngine / SimulationBroker / MatchingEngine 冻结）、`domain/portfolio/` 或 analytics domain（DP-6 沿用）、优化搜索/遗传/ML（DP-7 沿用）。
+
+### 18.2 DP 裁决（全部 ACCEPT）
+
+| DP | 议题 | 裁决 |
+| --- | --- | --- |
+| DP-26 | Metrics Ownership | ✅ `xpr/use_cases/backtest/metrics.py`；纯应用层计算器 `BacktestResult`→`BacktestMetrics`；禁依赖 `PositionLedger`/`SimulationBroker`/`MatchingEngine`/`Exchange` |
+| DP-27 | Metrics Input Boundary | ⚠️ 修订：输入保持单一 `BacktestResult`；接受 `BacktestResult.closed_trades` 扩展（`Fill` 无 pnl，语义上 `ClosedTrade` 是交易结果事实） |
+| DP-28 | Equity Curve Ownership | ✅ Metrics 只读 `list[EquityPoint]` 算 total return/drawdown/sharpe；禁 `mark_to_market()`、禁由 price 重导 equity |
+| DP-29 | Trade Metrics | ⚠️ 修订：输入 `ClosedTrade`（非 `Fill`）；算 win_rate/avg_win/avg_loss/profit_factor/trade_count；禁重算 realized pnl/fee/position matching（owner=PositionLedger） |
+| DP-30 | Determinism | ✅ 同 `BacktestResult`→同 `BacktestMetrics`；优先 `Decimal`（含 `stddev` 用 `Decimal.sqrt()`，禁 float 不稳计算）；禁 `datetime.now()/random()/uuid()/network` |
+| DP-31 | ClosedTrade Source | ✅（必须实施）新增 `@dataclass(frozen=True) class ClosedTrade`（symbol/side/entry_price/exit_price/quantity/realized_pnl/fee/opened_at/closed_at）；`PositionLedger` 维护 `self._closed_trades` + `closed_trades()`；平仓流程 `apply_fill→reduce→calc realized→create ClosedTrade→update balance`；位置 `closed_trade.py` 或 `position_ledger.py` 均可，禁入 domain |
+| DP-32 | Numerical Convention | ✅ total_return=(final.equity-initial.equity)/initial.equity（initial==0→0）；max_drawdown=max(peak-equity)/peak（peak==0→0）；sharpe=mean(ret)/std(ret)（risk_free=0, annualization=1, std==0→0）；win_rate=wins/closed（realized_pnl>0 计 win）；profit_factor=gross_profit/gross_loss（双零→0，profit>0&loss=0→Infinity）；空结果全体 0 |
+
+### 18.3 冻结观察（OBS-10.6-01~03）
+
+- **OBS-10.6-01（ClosedTrade 捕获点多笔）**：`_reduce_or_flip` 部分平仓（`close < cur`）与反手（`close > cur`）在同一 fill 内可能产生多笔 `ClosedTrade`（仅 `closed=min(close,cur)` 部分平仓产生盈亏）；须在该分支全部捕获 `realized`，避免遗漏。
+- **OBS-10.6-02（BacktestResult 加法修订）**：`closed_trades` 是对 10.5 `BacktestResult` 的**加法字段**，不改动 DP-22 已列 `equity_curve`/`fills` 语义；`m10-step10.5-backtest-runner-v1.0` tag 仍有效，仅 10.6 实现内扩展结果字段。
+- **OBS-10.6-03（import-linter 4 KEPT）**：`metrics.py` 仅依赖 domain（只读类型：`Balance`/`Fill`/`EquityPoint` 同包/`ClosedTrade` 同包）+ use_cases（BacktestResult），禁 adapters；grep `PositionLedger|SimulationBroker|adapters` 在 metrics.py 须为 0（MC-09）。
+
+### 18.4 冻结记录（Freeze Record — Step 10.6）
+
+- **证据驱动发现**：`Fill`（`domain/order/entities.py:32`）仅含 `price/quantity/fee/side/timestamp`，**不含 realized_pnl**；`PositionLedger._reduce_or_flip`（:196-203）算得 `realized` 后仅并入 `balance.total` 即丢弃，无累加器/逐笔记录。故 DP-29 原始「输入=Fill」不可行——本冻结据此引入 `ClosedTrade` 由 owner（`PositionLedger`）产出（ADR-012 原则，不绕过）。
+- **零代码变更**：本步为契约冻结，未触及 `xpr/` 任何源码；`git diff xpr/domain/` 为空。
+- **下一步**：Step 10.6.2 实现 `ClosedTrade` + `PositionLedger.closed_trades()` + `BacktestResult.closed_trades` + `MetricsCalculator` + `MC-01~10` 单测 → 门禁（ruff / mypy --strict xpr / import-linter 4 KEPT / pytest / coverage / domain diff 空）→ commit + tag `m10-step10.6-metrics-v1.0`。

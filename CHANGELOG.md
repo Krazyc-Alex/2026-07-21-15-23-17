@@ -239,6 +239,13 @@
   - **门禁全绿**：ruff0 / mypy --strict 0（130 文件）/ import-linter 4 KEPT / pytest 1017 passed + 3 skipped（原 1008+3 → +9 新测）/ 覆盖率 96%（`backtest_runner.py` 100%、`_protocols.py` 100%）/ `git diff xpr/domain/` 空。
   - tag：`m10-step10.5-backtest-runner-v1.0`。
 
+- **M10 Step 10.6.1（2026-07-29）**：Metrics 绩效指标边界契约冻结（Contract Freeze，文档型，零代码变更）。
+  - **契约更新**：`docs/M10_BACKTEST_CONTRACT.md` 新增 §18 Step 10.6 Contract Freeze，冻结 DP-26~32 裁决与 OBS-10.6-01~03。
+  - **证据驱动发现（ADR-012）**：`Fill`（`domain/order/entities.py:32`）仅含 `price/quantity/fee/side/timestamp`，**不含 realized_pnl**；`PositionLedger._reduce_or_flip`（:196-203）算得 `realized` 后仅并入 `balance.total` 即丢弃，无累加器/逐笔记录。故 DP-29 原始「输入=Fill」不可行——据此引入 `ClosedTrade`（应用层结果类型，owner=`PositionLedger`）承载每笔平仓已实现盈亏，保持六边形边界，不被 Metrics 层绕过。
+  - **DP-27/DP-29 修订**：`BacktestResult` 加法扩展 `closed_trades` 字段（原 `equity_curve`/`fills` 语义不变）；Metrics 仅消费 `BacktestResult`，不依赖执行链（`PositionLedger`/`SimulationBroker`/`MatchingEngine`/`Exchange` 一律禁止）。
+  - **DP-32 数值约定全冻结**：total_return / max_drawdown / sharpe（risk_free=0, annualization=1, std==0→0）/ win_rate / profit_factor（双零→0, profit>0&loss=0→`Infinity`）/ avg_win / avg_loss 公式与边界；空结果全体 0；全程 `Decimal`（含 `stddev` 用 `Decimal.sqrt()`）确定性。
+  - tag：`m10-step10.6-contract-v1.0`。
+
 ### Tech Debt (recorded)
 - **TECH-DEBT-008**（修复于 M8 Step 8.0）：OKX 凭证 env 命名漂移（`XPR_OKX__SECRET_KEY` / `XPR_OKX__PASSPHRASE` → `XPR_OKX__API_SECRET` / `XPR_OKX__API_PASSPHRASE`）已统一，源码 grep 归零（AC12）；实盘签名凭证查找恢复一致。
 - **TECH-DEBT-005**（部分落地于 M6 Step 6，沿用）：异步关闭 API `ApplicationBootstrap.shutdown_async()` 已存在；生产 CLI 与 Async Server 分流收口留待真实入口集成。

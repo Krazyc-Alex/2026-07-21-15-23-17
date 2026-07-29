@@ -167,6 +167,16 @@
   - **门禁（全绿）**：ruff 0 / mypy --strict 0（121 文件）/ import-linter 4 KEPT（Domain/UseCases/Adapters/Ports 全 KEPT）/ **pytest 979 collected = 976 passed + 3 skipped（docker，未改动），0 failed, 0 errors** / 新模块覆盖率 100%。
   - tag：`m10-step10.1-historical-market-data-v1.0`。
 
+- **M10 Step 10.2.1（2026-07-29）**：SimulationBroker 边界契约冻结（Contract Freeze，文档型，零代码变更）。
+  - **CDC Review PASS**：DP-8 / DP-9 / DP-10 全部 ACCEPT。
+  - **DP-8（当前价格注入）**：新增 `update_market(price, ts)` 由 `BacktestRunner` 每根 K 线注入当前回放价与事件时间戳；`fill.timestamp` 统一取 `candle.close_time`，禁 `datetime.now()`/`time.time()`；无价 `place_order` 返回 `Failure(AdapterError)`。
+  - **DP-9（前依赖 Protocol）**：新增 `xpr/adapters/backtest/_protocols.py` 的 `MatchingEngineProtocol`（本地协议）；10.3 `MatchingEngine` 以 duck typing 满足，broker 零前依赖可编译/测试。
+  - **DP-10（分层红线修正）**：新增 `xpr/ports/ledger_port.py` 的 `PositionLedgerPort`（抽象端口，仅 domain 类型）；`SimulationBroker`(S2) 与 `SimulationAccount`(S5) 依赖端口，`PositionLedger`(use_cases, 10.4) 实现 → 依赖方向恢复 `adapters → ports ← use_cases`，import-linter 4 KEPT 保持；禁 `trades()`/`equity_curve()`/`metrics()` 入端口。
+  - **契约更新**：§3.3 伪代码同步修订（依赖 `PositionLedgerPort` + `MatchingEngineProtocol` + `update_market`）；新增 §14 Step 10.2 Contract Freeze（DP-8/9/10 裁决 + 冻结后架构 + 冻结记录）。
+  - **新增 ADR-020**：Simulation Broker Boundary——固化「SimulationBroker 只实现 OrderPort、不持有应用状态；撮合经 Protocol 注入；PositionLedger 经 Port 隔离；当前价由 BacktestRunner 注入；Adapter 禁持 Application State」（关联 ADR-019/018/017/016/005/012）。
+  - **门禁（文档型）**：markdown 结构自查 PASS（契约 fences=20 / ADR-020 fences=6 均配对、标题层级合规）/ `git diff xpr/domain/` 空（G-1）/ 无 `xpr/` 源码改动（import-linter 4 KEPT 自然成立）。
+  - tag：`m10-step10.2-contract-v1.0`。
+
 ### Tech Debt (recorded)
 - **TECH-DEBT-008**（修复于 M8 Step 8.0）：OKX 凭证 env 命名漂移（`XPR_OKX__SECRET_KEY` / `XPR_OKX__PASSPHRASE` → `XPR_OKX__API_SECRET` / `XPR_OKX__API_PASSPHRASE`）已统一，源码 grep 归零（AC12）；实盘签名凭证查找恢复一致。
 - **TECH-DEBT-005**（部分落地于 M6 Step 6，沿用）：异步关闭 API `ApplicationBootstrap.shutdown_async()` 已存在；生产 CLI 与 Async Server 分流收口留待真实入口集成。

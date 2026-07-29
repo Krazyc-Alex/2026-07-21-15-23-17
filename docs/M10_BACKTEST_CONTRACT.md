@@ -173,20 +173,34 @@ class HistoricalMarketDataAdapter(MarketDataPort):
 
 ### 3.3 Simulation Broker + Matching Engine（S2/S3）
 
+> **冻结修订（Step 10.2，DP-8/DP-9/DP-10）**：`SimulationBroker` 不再直接持有 `PositionLedger`（应用层），改为依赖 `PositionLedgerPort`（端口层，DP-10）；当前回放价由 `BacktestRunner` 经 `update_market()` 注入（DP-8）；撮合协作者类型化为 `MatchingEngineProtocol`（本地协议，DP-9）。详见 §14。
+
 ```python
 class SimulationBroker(OrderPort):
-    def __init__(self, ledger: PositionLedger, *, fee_rate: Decimal = Decimal("0.0005"),
+    def __init__(self, ledger: PositionLedgerPort, matcher: MatchingEngineProtocol,
+                 *, fee_rate: Decimal = Decimal("0.0005"),
                  slippage: Decimal = Decimal("0")) -> None:
+        # DP-10: ledger 为端口抽象（implements by PositionLedger，use_cases 层）
+        # DP-9:  matcher 为本地协议（10.3 MatchingEngine 实现）
         # fee_rate 默认 taker 5bps；slippage 默认 0（DP-7 确定性要求）
+        self._current_price: Price | None = None
+        self._current_ts: Timestamp | None = None
         ...
 
+    def update_market(self, price: Price, timestamp: Timestamp) -> None:
+        # DP-8: 由 BacktestRunner 每根 K 线注入当前回放价与事件时间戳
+        # fill.timestamp 统一取 candle.close_time，禁止 datetime.now()/time.time()
+        self._current_price = price
+        self._current_ts = timestamp
+
     async def place_order(self, request: OrderRequest) -> Result[Order, AdapterError]:
-        # 1) 取"当前回放价格"（由 BacktestRunner 注入的当前 Candle.close）
-        # 2) MatchingEngine.match(request, price, slippage) → fill(s)
-        # 3) 扣手续费；ledger.apply_fill(fill) 更新 Position
+        # 1) 取"当前回放价格"（DP-8 注入的当前 Candle.close）
+        #    无价 → Failure(AdapterError("market price unavailable"))
+        # 2) matcher.match(request, current_price, slippage) → fill(s)   # DP-9
+        # 3) 扣手续费；ledger.apply_fill(fill) 更新 Position            # DP-10
         # 4) 构造 domain Order（status=FILLED），返回 Success(Order)
         ...
-    # cancel_order / get_order_status / get_order / get_active_orders：基于 ledger 状态
+    # cancel_order / get_order_status / get_order / get_active_orders：基于内部订单表
 ```
 
 - 撮合确定性：市价单以"当前回放 K 线收盘价 + slippage"成交；限价单以触及价成交（不成交则挂起，后续 K 线检测）。
@@ -427,3 +441,121 @@ Step 10.10 commit + tag m10-step10-complete-v1.0
 ### 新增 ADR
 
 - **ADR-019**：*Backtest Execution Boundary*（回测执行边界）—— 固化「复用 M8/M9 闭环、仅替换执行侧端口实现、回测确定性、风控贯穿、绩效仅计算型」的长期架构决策。详见 `docs/adr/ADR-019-backtest-execution-boundary.md`。
+
+---
+
+## 14. Step 10.2 Contract Freeze（SimulationBroker 边界）
+
+- **冻结日期**：2026-07-29
+- **复核结论**：CDC Review **PASS** ✅（DP-8 / DP-9 / DP-10 全部 ACCEPT）
+- **基底 tag**：`m10-step10.1-historical-market-data-v1.0`（8652340）
+- **本步 tag**：`m10-step10.2-contract-v1.0`
+- **伴随 ADR**：**ADR-020**（Simulation Broker Boundary，见 `docs/adr/ADR-020-simulation-broker-boundary.md`）
+
+### 14.1 Scope Freeze（仅 Step 10.2）
+
+| | 项 | 内容 |
+| --- | --- | --- |
+| IN | `xpr/adapters/backtest/simulation_broker.py` | `SimulationBroker(OrderPort)`：确定性撮合 + 手续费，写 fill 经 `PositionLedgerPort` |
+| IN | `xpr/ports/ledger_port.py`（**NEW**） | `PositionLedgerPort` 抽象端口（仅 domain 类型） |
+| IN | `xpr/adapters/backtest/_protocols.py`（**NEW**） | `MatchingEngineProtocol` 本地协议（DP-9） |
+| IN | `tests/unit/adapters/backtest/test_simulation_broker.py` | 10.2 单测（含 `PositionLedgerPort` / `MatchingEngineProtocol` fakes） |
+| EX | 改 `TradingEngine` / `StrategyRunner` / `Signal` / `OrderRequest` / `Order` / `OrderStatus` / `domain` | E1/E2/E3/E4 红线 |
+| EX | 引入 OKX / aiohttp / websocket / `BacktestEngine` / `portfolio/` / optimizer | E4/E5/E7/E8 |
+
+### 14.2 DP 裁决（全部 ACCEPT）
+
+#### DP-8 — 当前价格注入（Current Price Injection）
+
+- **问题**：M8/M9 全链路只产出 **MARKET 单**——`OrderIntent.from_signal` 未传 `price`，`engine._materialize` 同样 `price=None` → `OrderRequest.price=None` → `OrderType.MARKET`。故 `OrderRequest` **不含成交价**，`SimulationBroker` 无法自行取行情（否则产生 Adapter→MarketData 隐藏耦合，违反 E5/E18 分层）。
+- **裁决：✅ ACCEPT**。新增：
+
+```python
+def update_market(self, price: Price, timestamp: Timestamp) -> None:
+    # 由 BacktestRunner 每根 K 线调用，注入当前回放价与事件时间戳
+    self._current_price = price
+    self._current_ts = timestamp
+```
+
+- `place_order` 在无注入价时返回 `Failure(AdapterError("market price unavailable"))`。
+- `fill.timestamp` 统一取注入的 candle `close_time`；**禁止 `datetime.now()` / `time.time()`**（E10）。
+- 数据流：`HistoricalMarketDataAdapter → BacktestRunner → SimulationBroker.update_market()`。
+
+#### DP-9 — MatchingEngineProtocol（前依赖 Protocol 化）
+
+- **问题**：执行序 10.2 → 10.3(MatchingEngine) → 10.4(PositionLedger)。10.2 不应临时 import / 循环依赖 / 提前实现 10.3。
+- **裁决：✅ ACCEPT**。新增 `xpr/adapters/backtest/_protocols.py`：
+
+```python
+class MatchingEngineProtocol(Protocol):
+    def match(self, request: OrderRequest, current_price: Price,
+              slippage: Decimal) -> list[Fill]: ...
+```
+
+- 10.3 `MatchingEngine` 以 duck typing 满足该协议；broker 零前依赖即可编译/测试。
+- 不改变依赖方向（adapters 仅依赖 ports+domain+stdlib）。
+
+#### DP-10 — PositionLedgerPort 分层修正（最关键）
+
+- **问题**：原 §3.3 让 `SimulationBroker`(adapters 层) 直接持有 `PositionLedger`(use_cases 层) —— **违反 import-linter「Adapters 禁 use_cases」（4 KEPT）**，且破坏六边形依赖方向（adapters → use_cases 反向）。
+- **裁决：✅ ACCEPT**。新增 `xpr/ports/ledger_port.py`：
+
+```python
+class PositionLedgerPort(ABC):
+    @abstractmethod
+    def apply_fill(self, fill: Fill) -> Position: ...
+    @abstractmethod
+    def get_position(self, symbol: Symbol) -> Position | None: ...
+    @abstractmethod
+    def get_all_positions(self) -> list[Position]: ...
+    @abstractmethod
+    def get_balance(self) -> Balance: ...
+    @abstractmethod
+    def get_account_summary(self) -> AccountSummary: ...
+```
+
+- `SimulationBroker`(S2) 与 `SimulationAccount`(S4/S5) 依赖 `PositionLedgerPort`（ports）；`PositionLedger`(use_cases, 10.4) **实现**该端口 → 分层合规（adapters → ports，use_cases → ports）。
+- **允许进 Port**：`apply_fill` / `get_position` / `get_all_positions` / `get_balance` / `get_account_summary`。
+- **禁止进 Port**：`trades()` / `equity_curve()` / `metrics()`（属 `State → Ledger → Metrics` 应用层分析能力，留 `PositionLedger` 应用层方法，供 `BacktestRunner`/`Metrics` 直消费）。
+- 端口仅依赖 domain 类型（`Fill` / `Position` / `Balance` / `AccountSummary`），ports 层纯净。
+
+### 14.3 冻结后最终架构（Step 10.2）
+
+```
+                 Signal
+                    │
+                    ▼
+            TradingEngine
+                    │
+                    ▼
+              OrderPort
+          ┌─────────┴─────────┐
+          ▼                   ▼
+      OKX Adapter       SimulationBroker (S2, implements OrderPort)
+                              │
+                    MatchingEngineProtocol (DP-9, local)
+                              │
+                              ▼
+                        MatchingEngine (S3, 10.3 实现)
+                              │
+                              ▼
+                      PositionLedgerPort (DP-10, ports/ledger_port.py)
+                              │
+                              ▼
+                      PositionLedger (S4, use_cases, 10.4 实现)
+```
+
+- Broker 只负责 `Order → Match → Fill`；不持有账户/持仓/权益状态（契合 ADR-019 Decision 4）。
+- 当前价格由 `BacktestRunner` 注入（`update_market`）；不持有 `MarketDataPort` / `Candle`（DP-8）。
+
+### 14.4 冻结记录（Freeze Record — Step 10.2）
+
+| DP | 议题 | 裁决 |
+| --- | --- | --- |
+| DP-8 | 当前回放价来源 | ✅ `update_market(price, ts)` 由 BacktestRunner 注入；无价→Failure；fill.timestamp=close_time，禁实时钟 |
+| DP-9 | 前依赖 Protocol | ✅ `MatchingEngineProtocol` 本地协议；10.3 duck typing 满足；broker 零前依赖 |
+| DP-10 | 分层红线修正 | ✅ 新增 `PositionLedgerPort`（ports）；broker/account 依赖端口，`PositionLedger`(use_cases) 实现；禁 `trades/equity_curve/metrics` 入端口 |
+
+- **新增文件**：`docs/adr/ADR-020-simulation-broker-boundary.md`（Step 10.2.1 一并冻结）。
+- **零代码变更**：本步为契约冻结，未触及 `xpr/` 任何源码；`git diff xpr/domain/` 为空。
+- **下一步**：Step 10.2.2 实现 `SimulationBroker` + `PositionLedgerPort` + `MatchingEngineProtocol`（零改 `TradingEngine`/domain）→ 门禁 → commit + tag `m10-step10.2-simulation-broker-v1.0`。

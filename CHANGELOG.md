@@ -224,6 +224,12 @@
   - **门禁（全绿）**：ruff 0 / mypy --strict 0（128 文件）/ import-linter 4 KEPT / **pytest 1008 passed + 3 skipped，0 failed** / 14 例新测试覆盖 PL-01~11 + ACC-01~03。
   - tag：`m10-step10.4-position-ledger-v1.0`。
 
+- **M10 Step 10.5.1（2026-07-29）**：BacktestRunner 生命周期编排器边界契约冻结（Contract Freeze，文档型，零代码变更）。
+  - **契约更新**：`docs/M10_BACKTEST_CONTRACT.md` 新增 §17 Step 10.5 Contract Freeze，冻结 DP-19~25 裁决与 OBS-10.5-01~04。
+  - **范围**：`BacktestRunner`（use_cases/backtest，回测执行 session 编排器，不拥有领域状态）消费 `Iterable[Candle]`，逐 candle 驱动 `price_feed.update_market` → `strategy.process_candle` → `engine.on_signal` → `MatchingEngine` → `ledger.apply_fill` → `ledger.mark_to_market` → snapshot；`BacktestResult`（start/end/final_balance/initial_balance/fills_count + 原始 `equity_curve`/`fills`，禁 metrics）。
+  - **DP-24**：`StrategyRunner._process_candle` → 公开 `process_candle`（live 行为不变，BacktestRunner 不调 `start()`）；**DP-25**：`PriceFeedProtocol`（use_cases 内结构协议，不动 `ports/`）；**OBS-10.5-01**：`TradingEngine.uuid4` 致 Fill ID 跨 run 非确定（仅 financial-state 确定性，不阻塞）；**OBS-10.5-02**：`SimulationBroker`/`PositionLedger` 单实例由 10.7 bootstrap 保证。
+  - tag：`m10-step10.5-contract-v1.0`。
+
 ### Tech Debt (recorded)
 - **TECH-DEBT-008**（修复于 M8 Step 8.0）：OKX 凭证 env 命名漂移（`XPR_OKX__SECRET_KEY` / `XPR_OKX__PASSPHRASE` → `XPR_OKX__API_SECRET` / `XPR_OKX__API_PASSPHRASE`）已统一，源码 grep 归零（AC12）；实盘签名凭证查找恢复一致。
 - **TECH-DEBT-005**（部分落地于 M6 Step 6，沿用）：异步关闭 API `ApplicationBootstrap.shutdown_async()` 已存在；生产 CLI 与 Async Server 分流收口留待真实入口集成。

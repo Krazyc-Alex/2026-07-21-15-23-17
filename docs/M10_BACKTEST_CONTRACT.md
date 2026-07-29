@@ -813,3 +813,124 @@ mark:       Position.unrealized_pnl = 方向化(price − entry) × size
 
 - **零代码变更**：本步为契约冻结，未触及 `xpr/` 任何源码；`git diff xpr/domain/` 为空。
 - **下一步**：Step 10.4.2 实现 `PositionLedger` + `SimulationAccount` + 单测（零改 `domain`/`Broker`/`MatchingEngine`/`TradingEngine`）→ 门禁 → commit + tag `m10-step10.4-position-ledger-v1.0`。
+
+---
+
+## 17. Step 10.5 Contract Freeze（BacktestRunner 生命周期编排器）
+
+- **冻结日期**：2026-07-29
+- **复核结论**：CDC Review **PASS** ✅（DP-19 / DP-20 / DP-21 / DP-22 / DP-23 / DP-24 / DP-25 全部 ACCEPT）
+- **基底 tag**：`m10-step10.4-position-ledger-v1.0`（46c7319）
+- **本步 tag**：`m10-step10.5-contract-v1.0`
+- **伴随 ADR**：无新增（ADR-019 / ADR-020 已覆盖；本步落实「编排器不演化成策略/撮合/风控/账户/存储」边界）
+
+### 17.1 Scope Freeze（仅 Step 10.5）
+
+| | 项 | 内容 |
+| --- | --- | --- |
+| IN | `xpr/use_cases/backtest/backtest_runner.py`（**NEW**） | `BacktestRunner` — 回测生命周期编排器；`run()` 唯一回测入口 |
+| IN | `xpr/use_cases/backtest/_protocols.py`（**NEW**） | `PriceFeedProtocol`（结构协议，DP-25） |
+| IN | `tests/unit/use_cases/backtest/test_backtest_runner.py` | 10.5 单测（BR-01~09） |
+| MOD | `xpr/use_cases/strategy/runner.py` | **仅** `_process_candle` → `process_candle`（公开；live 行为不变，DP-24） |
+| EX | 改 `domain/` / `TradingEngine` / `SimulationBroker` 内部 / `MatchingEngine` / `PositionLedger` 内部 / 既有 `ports/` | E1/E2/E3/E4/G-1 |
+| EX | 引入 OKX / aiohttp / websocket / `BacktestEngine` / `portfolio/` | E5/E4/E7 |
+| EX | `StrategyRunner` 其他逻辑改动（策略/周期/signal/engine 调用） | DP-24 红线 |
+
+### 17.2 DP 裁决（全部 ACCEPT）
+
+#### DP-19 — Runner Ownership
+- **✅ ACCEPT**。BacktestRunner 拥有**回测执行 session**（回放循环 + 协作者 start/stop 生命周期 + 协作编排），**不拥有领域状态**：
+  ```
+  BacktestRunner
+      | owns execution session only
+      +-- replay loop
+      +-- lifecycle orchestration
+      +-- collaborator coordination
+  禁止：Position/Balance/Order 状态；Matching/Risk 逻辑
+  ```
+- 协作者注入（不新建状态源）：`strategy`、`engine`（经 `strategy` 引用，OBS-10.5-02）、`price_feed`、`ledger`。
+
+#### DP-20 — Replay Input Boundary
+- **✅ ACCEPT**。`BacktestRunner` 消费 `Iterable[Candle]`（已排序合并流），**不直接依赖 `MarketDataPort`/OKX**：
+  ```python
+  BacktestRunner(
+      candles: Iterable[Candle],
+      strategy: StrategyRunner,
+      price_feed: PriceFeedProtocol,
+      ledger: PositionLedger,
+  )
+  ```
+- `MarketDataPort` 是实时世界边界；BacktestRunner 属于 historical deterministic execution。调用方（10.7 bootstrap / backtest CLI）将 `HistoricalMarketDataAdapter` 合并流物化为 `list[Candle]` 传入。
+
+#### DP-21 — Tick Execution Order
+- **✅ ACCEPT**。单根 candle 冻结顺序：
+  ```
+  for candle in candles:
+      1. price_feed.update_market(candle.close_price, candle.close_time)
+      2. await strategy.process_candle(candle)
+             └ entry 周期 → engine.on_signal → RiskGate → OrderPort
+               → MatchingEngine.match(close) → ledger.apply_fill(realized)
+         （trend 周期：仅更新趋势窗口，无 3-6，无信号/无成交）
+      3. ledger.mark_to_market(candle.close_price, candle.close_time)   # 每根都做
+      4. snapshot equity (EquityPoint)                                 # 每根都做
+  ```
+- 关键冻结：价格一律 `close_price` + `close_time`（finalized，无 intrabar 推测、无未来数据）；步骤 1/3/4 对**每根** candle 执行，步骤 2 的内部交易链仅 `entry` 周期触发（与 `StrategyRunner` 路由一致，零漂移）。
+
+#### DP-22 — BacktestResult Boundary
+- **⚠️ MODIFY ACCEPT**。允许携带原始执行输出（非 metrics）：
+  ```python
+  @dataclass
+  class BacktestResult:
+      start_time: Timestamp
+      end_time: Timestamp
+      initial_balance: Balance
+      final_balance: Balance
+      fills_count: int
+      equity_curve: list[EquityPoint]
+      fills: list[Fill]
+  ```
+  - `initial_balance` = 回放前 `ledger.get_balance()`；`final_balance` = 回放后 `ledger.get_balance()`（末态 equity = total + unrealized，与 `equity_curve[-1]` 一致）；`start/end_time` = 首/末 candle `close_time`；`fills_count = len(ledger.trades())`。
+  - **禁止**：`sharpe_ratio` / `max_drawdown` / `win_rate` / `profit_factor`（属 Step 10.6 Metrics）。边界：`10.5 Runner → raw execution output`；`10.6 Metrics → analytics`。
+
+#### DP-23 — Deterministic Replay
+- **✅ ACCEPT（OBS 保留）**。BacktestRunner 禁止 `uuid4` / `random` / `datetime.now` / `time.time` / 网络调用；时间戳一律取自 `candle.close_time` / `fill.timestamp`。
+- **OBS-10.5-01（不阻塞）**：`TradingEngine.on_signal` 用 `uuid4()` 生成 `client_order_id` → `MatchingEngine` 派生 `trade_id`/`order_id`；回测下 **Fill 数值 PnL/balance 完全确定**，但 Fill ID 跨 run 非确定（E10 收紧为 financial-state determinism，非 identifier determinism）。修改需向 `TradingEngine` 注入确定性 ID 源（改 M8，超出 10.5）→ 记技术债，未来增强。
+
+#### DP-24 — StrategyRunner Drive Mode
+- **⚠️ MODIFY ACCEPT**。最小改动：
+  ```python
+  _process_candle(self, candle)  →  async def process_candle(self, candle)
+  ```
+  - `start()` 的 `_consume` 循环改调 `await self.process_candle(candle)`（live 行为零变化）。
+  - `BacktestRunner` **不调用 `runner.start()`**（避免订阅 `MarketDataPort`）；逐 candle 调 `process_candle`。
+  - 禁止改策略逻辑 / 周期判断 / signal 生成 / engine 调用。
+
+#### DP-25 — PriceFeedProtocol
+- **✅ ACCEPT**。在 `xpr/use_cases/backtest/_protocols.py` 定义结构协议（沿用 10.2 `MatchingEngineProtocol` 先例，不动 `ports/`）：
+  ```python
+  @runtime_checkable
+  class PriceFeedProtocol(Protocol):
+      def update_market(self, price: Price, timestamp: Timestamp) -> None: ...
+  ```
+- `BacktestRunner` 依赖协议；bootstrap 注入 `SimulationBroker`（结构满足）。避免 `use_cases → import adapters.backtest`（4 KEPT 合规）。
+
+### 17.3 冻结观察（OBS-10.5-01~04）
+- **OBS-10.5-01**：见 DP-23（Fill ID 非确定，不阻塞 10.5）。
+- **OBS-10.5-02（Instance Identity，责任 10.7）**：`TradingEngine.order` 与 `BacktestRunner.price_feed` 必须是**同一 `SimulationBroker` 实例**；`BacktestRunner.ledger` 与 `SimulationBroker.ledger` 必须是**同一 `PositionLedger` 实例**（否则 fill 写入 A、equity 读自 B → 结果错误）。由 10.7 bootstrap 装配保证，10.5 不处理。
+- **OBS-10.5-03（StrategyRunner Market 占位）**：BACKTEST 下 `StrategyRunner.market = HistoricalMarketDataAdapter`（满足类型、不被 `start()`）；`BacktestRunner.process_candle()` 不订阅。
+- **OBS-10.5-04（Engine reconcile）**：`BacktestRunner.run()` 负责 `engine.start()` → replay → `engine.stop()`（engine 经 `strategy._engine` 引用，单实例）。`engine.start()` 派生一次性 `_reconcile_positions` 后台任务（读 `ledger.get_all_positions()`），单线程下在回放循环前完成，无状态竞态。
+
+### 17.4 冻结记录（Freeze Record — Step 10.5）
+
+| DP | 议题 | 裁决 |
+| --- | --- | --- |
+| DP-19 | Runner Ownership | ✅ 拥有 session，不拥有状态 |
+| DP-20 | Replay Input | ✅ `Iterable[Candle]`，零 `MarketDataPort` |
+| DP-21 | Tick Order | ✅ close 价/时间；每根 mark+snapshot；entry 才交易链 |
+| DP-22 | Result Boundary | ⚠️ 带 `equity_curve`/`fills` 原始序列，禁 metrics |
+| DP-23 | Deterministic | ✅ 禁时钟/uuid/随机/网络（OBS ID 非确定不阻塞） |
+| DP-24 | StrategyRunner | ⚠️ `_process_candle`→`process_candle` 公开 |
+| DP-25 | PriceFeedProtocol | ✅ use_cases 内结构协议，不动 ports |
+
+- **零代码变更**：本步为契约冻结，未触及 `xpr/` 任何源码；`git diff xpr/domain/` 为空。
+- **下一步**：Step 10.5.2 实现 `BacktestRunner` + `PriceFeedProtocol` + 单测（含 DP-24 对 `StrategyRunner` 的最小改名）→ 门禁 → commit + tag `m10-step10.5-backtest-runner-v1.0`。

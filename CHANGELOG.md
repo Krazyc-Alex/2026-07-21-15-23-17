@@ -198,6 +198,15 @@
   - **OBS-10.3-01**：`Fill` docstring 称「不可变值对象」但实际为可变 `@dataclass`（broker 依赖其可变性）；按 G-1 不改动 domain，仅作观察记录。
   - tag：`m10-step10.3-contract-v1.0`。
 
+- **M10 Step 10.3.2（2026-07-29）**：MatchingEngine 实现（S3，撮合引擎）。
+  - **交付**：新建 `xpr/adapters/backtest/matching_engine.py`（`MatchingEngine` 实现 `MatchingEngineProtocol`，duck typing，零前依赖）；新建单测 `tests/unit/adapters/backtest/test_matching_engine.py`（10 例 ME-01~10）。
+  - **核心行为（DP-11~14）**：市价单 `fill_price = close ± slippage`（BUY+/SELL−，默认 0）；限价单 BUY `current_price <= limit` / SELL `current_price >= limit` 以 limit 价成交，未触及返回 `[]`（挂起， broker `update_market` 后续检测）；POST_ONLY→LIMIT、IOC/FOK→MARKET 简化回落，不抛异常、不建 order book；全量单笔成交（禁 partial fill）。
+  - **确定性（E10 / DP-13）**：`Fill` 占位构造 `trade_id=TradeId("sim-{cid}-0")` / `order_id=ExchangeOrderId("sim-{cid}")` 由 `client_order_id` 确定性派生，无 `uuid4`/实时钟；`fee`/`timestamp`/`fee_currency` 由 `SimulationBroker._apply_fills` 覆写。
+  - **零依赖（E5 / AC-SB-05）**：仅依赖 stdlib + domain（order/entities、order/value_objects、shared/types）；真实 `import xpr.use_cases`/`xpr.adapters.okx` = 0（模块 docstring 中的「禁止」声明文字不计入）；import-linter 4 KEPT 保持。
+  - **Domain Freeze（G-1）**：`git diff xpr/domain/` 空（零改动）。
+  - **门禁（全绿）**：ruff 0 / mypy --strict 0（125 文件）/ import-linter 4 KEPT / **pytest 994 passed + 3 skipped（docker，未改动），0 failed** / 10 例新测试覆盖 ME-01~10 全分支。
+  - tag：`m10-step10.3-matching-engine-v1.0`。
+
 ### Tech Debt (recorded)
 - **TECH-DEBT-008**（修复于 M8 Step 8.0）：OKX 凭证 env 命名漂移（`XPR_OKX__SECRET_KEY` / `XPR_OKX__PASSPHRASE` → `XPR_OKX__API_SECRET` / `XPR_OKX__API_PASSPHRASE`）已统一，源码 grep 归零（AC12）；实盘签名凭证查找恢复一致。
 - **TECH-DEBT-005**（部分落地于 M6 Step 6，沿用）：异步关闭 API `ApplicationBootstrap.shutdown_async()` 已存在；生产 CLI 与 Async Server 分流收口留待真实入口集成。

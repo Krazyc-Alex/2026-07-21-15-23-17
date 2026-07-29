@@ -177,6 +177,16 @@
   - **门禁（文档型）**：markdown 结构自查 PASS（契约 fences=20 / ADR-020 fences=6 均配对、标题层级合规）/ `git diff xpr/domain/` 空（G-1）/ 无 `xpr/` 源码改动（import-linter 4 KEPT 自然成立）。
   - tag：`m10-step10.2-contract-v1.0`。
 
+- **M10 Step 10.2.2（2026-07-29）**：SimulationBroker 实现（S2，`OrderPort` 模拟撮合）。
+  - **交付**：新建 `xpr/adapters/backtest/simulation_broker.py`（`SimulationBroker(OrderPort)`，依赖 `MatchingEngineProtocol` + `PositionLedgerPort` + `fee_rate`/`slippage`）；新建 `xpr/ports/ledger_port.py`（`PositionLedgerPort` 抽象端口，DP-10）；新建 `xpr/adapters/backtest/_protocols.py`（`MatchingEngineProtocol` 本地协议，DP-9）；新建单测 `tests/unit/adapters/backtest/test_simulation_broker.py`（8 例）。
+  - **核心行为**：`update_market(price, ts)` 由 `BacktestRunner` 注入当前回放价（DP-8），`fill.timestamp` 统一取 `close_time`、禁实时钟；`place_order` 无价返回 `Failure(AdapterError)`（AC-SB-03，禁 raise）；市价单 `matcher.match` 成交 → 计算 `fee = notional * fee_rate`（5bps）→ `ledger.apply_fill` → `OrderStateMachine` 经 PENDING→SUBMITTED→FILLED；限价单未触及挂起 `SUBMITTED`，`update_market` 后续每根检测触发（DP-3）；`cancel_order`/`get_order_status`/`get_order`/`get_active_orders` 基于内部订单表。
+  - **确定性（AC-SB-04 / E10）**：`exchange_order_id = sim-{client_order_id}`、`trade_id` 由 matcher 确定性生成，同输入 → 同 Order/Fill（无 uuid/随机源）。
+  - **零应用状态（AC-SB-05 / ADR-020）**：`grep` 真实 `import xpr.use_cases` = 0；broker 仅经 `PositionLedgerPort` 写 fill，不持账户/持仓/权益；零 OKX/aiohttp/websocket（E5）。
+  - **分层合规**：import-linter 4 KEPT（`adapters → ports ← use_cases` 恢复，DP-10）；`xpr/ports/*` 仍纯 ABC（omit 配置，不计入覆盖）。
+  - **Domain Freeze（E3 / AC4）**：`git diff xpr/domain/` 空（零改动）。
+  - **门禁（全绿）**：ruff 0 / mypy --strict 0（124 文件）/ import-linter 4 KEPT / **pytest 987 collected = 984 passed + 3 skipped（docker，未改动），0 failed** / 新模块由 8 例测试全分支覆盖（市价成交/无价失败/校验失败/限价触及/限价未触及/cancel 活跃与终态/查询方法/update_market 驱动挂起限价单/手续费/确定性）。
+  - tag：`m10-step10.2-simulation-broker-v1.0`。
+
 ### Tech Debt (recorded)
 - **TECH-DEBT-008**（修复于 M8 Step 8.0）：OKX 凭证 env 命名漂移（`XPR_OKX__SECRET_KEY` / `XPR_OKX__PASSPHRASE` → `XPR_OKX__API_SECRET` / `XPR_OKX__API_PASSPHRASE`）已统一，源码 grep 归零（AC12）；实盘签名凭证查找恢复一致。
 - **TECH-DEBT-005**（部分落地于 M6 Step 6，沿用）：异步关闭 API `ApplicationBootstrap.shutdown_async()` 已存在；生产 CLI 与 Async Server 分流收口留待真实入口集成。

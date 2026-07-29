@@ -93,12 +93,15 @@ class StrategyRunner:
         """消费行情流：每根已闭合 K 线 → 路由窗口 →（入场周期）触发策略。"""
         try:
             async for candle in self._market.stream_candles():
-                await self._process_candle(candle)
+                await self.process_candle(candle)
         finally:
             self._running = False
 
-    async def _process_candle(self, candle: Candle) -> None:
+    async def process_candle(self, candle: Candle) -> None:
         """将单根 K 线路由至对应周期窗口；入场周期触发策略评估。
+
+        由 BacktestRunner 逐根驱动（DP-24）；live 下由 ``_consume`` 循环调用。
+        内部逻辑与历史 ``_process_candle`` 完全一致，仅可见性由私有提升为公开。
 
         1h 仅更新趋势窗口（定偏向），15m 更新入场窗口并触发评估（DP-4 双周期隔离）。
         """

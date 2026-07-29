@@ -230,6 +230,15 @@
   - **DP-24**：`StrategyRunner._process_candle` → 公开 `process_candle`（live 行为不变，BacktestRunner 不调 `start()`）；**DP-25**：`PriceFeedProtocol`（use_cases 内结构协议，不动 `ports/`）；**OBS-10.5-01**：`TradingEngine.uuid4` 致 Fill ID 跨 run 非确定（仅 financial-state 确定性，不阻塞）；**OBS-10.5-02**：`SimulationBroker`/`PositionLedger` 单实例由 10.7 bootstrap 保证。
   - tag：`m10-step10.5-contract-v1.0`。
 
+- **M10 Step 10.5.2（2026-07-29）**：BacktestRunner 实现（Backtest Execution Orchestrator）。
+  - **新增 `xpr/use_cases/backtest/_protocols.py`**：`PriceFeedProtocol`（use_cases 内 `@runtime_checkable` 结构协议，仅 `update_market(price, timestamp)`，DP-25；不动 `ports/`，import-linter 4 KEPT 合规）。
+  - **新增 `xpr/use_cases/backtest/backtest_runner.py`**：`BacktestRunner`（回测执行 session 编排器，不拥有领域状态）+ `BacktestResult`（DP-22 raw execution output，含 `equity_curve`/`fills`，禁 metrics）。`run()` 严格按 DP-21 tick 顺序：①`price_feed.update_market(close, close_time)` ②`await strategy.process_candle(candle)` ③`ledger.mark_to_market(close, close_time)`（equity 快照由 ledger 内部完成，DP-16）；OBS-10.5-04 负责 `engine.start()` → replay → `engine.stop()`（engine 经 `strategy._engine` 引用，单实例）。禁 uuid4/random/实时钟/网络（E10/DP-23）；零 `import xpr.adapters.okx`/aiohttp/websocket（E5）；domain 零改（G-1）。
+  - **修改 `xpr/use_cases/strategy/runner.py`**：DP-24 最小改名 `_process_candle` → 公开 `process_candle`；`start()` 的 `_consume` 循环改调 `process_candle`（live 行为零变化）；BacktestRunner 不调 `start()`（避免订阅行情）。
+  - **修复 `tests/unit/use_cases/strategy/test_runner.py`**：跟随 DP-24 改名（`_process_candle` → `process_candle`），6 例回归测试恢复绿。
+  - **新增 `tests/unit/use_cases/backtest/test_backtest_runner.py`**：BR-01~09 单测（单 candle 链路/双周期零漂移/无未来函数 fill 时间戳/equity_curve 每根追加/标记一致性/Result 字段与禁 metrics/确定性 financial-state/生命周期无任务泄漏/AST 零禁用导入）；接入真实 `SimulationBroker`→`MatchingEngine`→`PositionLedger` 成交链验证编排。
+  - **门禁全绿**：ruff0 / mypy --strict 0（130 文件）/ import-linter 4 KEPT / pytest 1017 passed + 3 skipped（原 1008+3 → +9 新测）/ 覆盖率 96%（`backtest_runner.py` 100%、`_protocols.py` 100%）/ `git diff xpr/domain/` 空。
+  - tag：`m10-step10.5-backtest-runner-v1.0`。
+
 ### Tech Debt (recorded)
 - **TECH-DEBT-008**（修复于 M8 Step 8.0）：OKX 凭证 env 命名漂移（`XPR_OKX__SECRET_KEY` / `XPR_OKX__PASSPHRASE` → `XPR_OKX__API_SECRET` / `XPR_OKX__API_PASSPHRASE`）已统一，源码 grep 归零（AC12）；实盘签名凭证查找恢复一致。
 - **TECH-DEBT-005**（部分落地于 M6 Step 6，沿用）：异步关闭 API `ApplicationBootstrap.shutdown_async()` 已存在；生产 CLI 与 Async Server 分流收口留待真实入口集成。

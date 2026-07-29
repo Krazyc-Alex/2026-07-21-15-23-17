@@ -115,7 +115,7 @@ class _FakeMarket(MarketDataPort):
 
 async def _feed(runner: StrategyRunner, candles: list[Candle]) -> None:
     for c in candles:
-        await runner._process_candle(c)
+        await runner.process_candle(c)
 
 
 # --- AC-RUNNER-02：闭环调用（确定单次 LONG） ---
@@ -129,7 +129,7 @@ async def test_runner_closed_loop_emits_long_once() -> None:
     # 4 根平盘 15m（窗口 < ema_slow，不足 → 无信号）
     await _feed(runner, _flat(4, Decimal("0.50"), CandleInterval.M15, M15_MS))
     # 第 5 根 15m 跳升 → 窗口充足 + 入场交叉 → LONG（单次）
-    await runner._process_candle(_one(Decimal("0.55"), CandleInterval.M15, 4 * M15_MS, 5 * M15_MS))
+    await runner.process_candle(_one(Decimal("0.55"), CandleInterval.M15, 4 * M15_MS, 5 * M15_MS))
 
     assert engine.signal_count == 1
     assert engine.signals[0].direction is SignalDirection.LONG
@@ -144,7 +144,7 @@ async def test_runner_isolation_h1_down_m15_up_no_long() -> None:
     runner = StrategyRunner(_FakeMarket([]), engine, SMALL_CFG)
     await _feed(runner, _rising(6, Decimal("2.00"), Decimal("-0.001"), CandleInterval.H1, H1_MS))  # H1 下行
     await _feed(runner, _flat(4, Decimal("0.50"), CandleInterval.M15, M15_MS))
-    await runner._process_candle(_one(Decimal("0.55"), CandleInterval.M15, 4 * M15_MS, 5 * M15_MS))  # M15 上行
+    await runner.process_candle(_one(Decimal("0.55"), CandleInterval.M15, 4 * M15_MS, 5 * M15_MS))  # M15 上行
 
     # H1 下行 + M15 上行 → 冲突 → NEUTRAL，不应下发 LONG
     assert engine.signal_count == 0
@@ -155,7 +155,7 @@ async def test_runner_isolation_h1_up_m15_down_no_short() -> None:
     runner = StrategyRunner(_FakeMarket([]), engine, SMALL_CFG)
     await _feed(runner, _rising(6, Decimal("0.50"), Decimal("0.001"), CandleInterval.H1, H1_MS))  # H1 上行
     await _feed(runner, _flat(4, Decimal("0.60"), CandleInterval.M15, M15_MS))
-    await runner._process_candle(_one(Decimal("0.55"), CandleInterval.M15, 4 * M15_MS, 5 * M15_MS))  # M15 下行
+    await runner.process_candle(_one(Decimal("0.55"), CandleInterval.M15, 4 * M15_MS, 5 * M15_MS))  # M15 下行
 
     # H1 上行 + M15 下行 → 冲突 → NEUTRAL，不应下发 SHORT
     assert engine.signal_count == 0
@@ -184,7 +184,7 @@ async def test_runner_trend_model_exception_is_safe() -> None:
 
     runner._trend_model = _Boom()  # type: ignore[assignment]
     # 即便趋势模型崩溃，单根处理也不应向外抛异常
-    await runner._process_candle(_one(Decimal("0.50"), CandleInterval.M15, 0, M15_MS))
+    await runner.process_candle(_one(Decimal("0.50"), CandleInterval.M15, 0, M15_MS))
     assert engine.signal_count == 0
 
 

@@ -187,6 +187,17 @@
   - **门禁（全绿）**：ruff 0 / mypy --strict 0（124 文件）/ import-linter 4 KEPT / **pytest 987 collected = 984 passed + 3 skipped（docker，未改动），0 failed** / 新模块由 8 例测试全分支覆盖（市价成交/无价失败/校验失败/限价触及/限价未触及/cancel 活跃与终态/查询方法/update_market 驱动挂起限价单/手续费/确定性）。
   - tag：`m10-step10.2-simulation-broker-v1.0`。
 
+- **M10 Step 10.3.1（2026-07-29）**：MatchingEngine 契约冻结（S3，文档型）。
+  - **契约更新**：`docs/M10_BACKTEST_CONTRACT.md` 新增 §15 Step 10.3 Contract Freeze，冻结 DP-11~14 裁决——
+    - DP-11：限价触发用标量 `current_price`（close）作代理（`close <= limit` BUY / `close >= limit` SELL，fill 价=limit）；完整 candle high/low 触发标记为未来 Execution Simulation 增强（需协议扩展，超出 M10）；
+    - DP-12：市价滑点方向 BUY `close + slip` / SELL `close - slip`，默认 `slippage=0`；
+    - DP-13：Fill 确定性占位构造（`trade_id`/`order_id` 由 `client_order_id` 派生，禁 `uuid4`/时钟），broker `_apply_fills` 覆写 `timestamp`/`fee`/`fee_currency`；
+    - DP-14：POST_ONLY→LIMIT、IOC/FOK→MARKET 简化回落，不抛异常、不建 order book。
+  - **说明**：本步在 ADR-020 DP-9 已冻结的 `MatchingEngineProtocol` 协议**内部**实现，不引入新架构边界，故不新增 ADR。
+  - **门禁（文档型）**：markdown 结构自查 PASS / `git diff xpr/domain/` 空（G-1）/ 无 `xpr/` 源码改动（import-linter 4 KEPT 自然成立）。
+  - **OBS-10.3-01**：`Fill` docstring 称「不可变值对象」但实际为可变 `@dataclass`（broker 依赖其可变性）；按 G-1 不改动 domain，仅作观察记录。
+  - tag：`m10-step10.3-contract-v1.0`。
+
 ### Tech Debt (recorded)
 - **TECH-DEBT-008**（修复于 M8 Step 8.0）：OKX 凭证 env 命名漂移（`XPR_OKX__SECRET_KEY` / `XPR_OKX__PASSPHRASE` → `XPR_OKX__API_SECRET` / `XPR_OKX__API_PASSPHRASE`）已统一，源码 grep 归零（AC12）；实盘签名凭证查找恢复一致。
 - **TECH-DEBT-005**（部分落地于 M6 Step 6，沿用）：异步关闭 API `ApplicationBootstrap.shutdown_async()` 已存在；生产 CLI 与 Async Server 分流收口留待真实入口集成。

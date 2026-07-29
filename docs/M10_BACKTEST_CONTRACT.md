@@ -559,3 +559,155 @@ class PositionLedgerPort(ABC):
 - **新增文件**：`docs/adr/ADR-020-simulation-broker-boundary.md`（Step 10.2.1 一并冻结）。
 - **零代码变更**：本步为契约冻结，未触及 `xpr/` 任何源码；`git diff xpr/domain/` 为空。
 - **下一步**：Step 10.2.2 实现 `SimulationBroker` + `PositionLedgerPort` + `MatchingEngineProtocol`（零改 `TradingEngine`/domain）→ 门禁 → commit + tag `m10-step10.2-simulation-broker-v1.0`。
+
+---
+
+## 15. Step 10.3 Contract Freeze（MatchingEngine 边界）
+
+> **状态**：✅ FROZEN（CDC Review PASS → 已打 `m10-step10.3-contract-v1.0`）
+> **前置**：`m10-step10.2-simulation-broker-v1.0`（broker 已依赖 `MatchingEngineProtocol`）
+> **范围**：在 ADR-020 DP-9 已冻结的 `MatchingEngineProtocol` 协议**内部**实现具体撮合类；**不引入新架构边界**，故不新增 ADR（仅落实已冻结协议）。
+
+### 15.1 Scope Freeze（仅 Step 10.3）
+
+| | 项 | 说明 |
+| --- | --- | --- |
+| IN | `xpr/adapters/backtest/matching_engine.py` | `MatchingEngine` 实现 `MatchingEngineProtocol`（duck typing，结构化子类型，无需显式 `implements`） |
+| IN | `tests/unit/adapters/backtest/test_matching_engine.py` | 10.3 单测（ME-01~10） |
+| EX | 改 `MatchingEngineProtocol` / `SimulationBroker` / `OrderPort` / `domain` | DP-9 / G-1 红线 |
+| EX | 引入 OKX / aiohttp / websocket / `xpr.use_cases` / `xpr.ports` | E5 / AC-SB-05 |
+| EX | `BacktestEngine` / `portfolio/` / order book / maker queue | E4 / E7 / DP-3 |
+
+> 依赖约束（import-linter）：`matching_engine.py` 仅依赖 `stdlib` + `domain`（order/entities、order/value_objects、shared/types）；零 `xpr.use_cases`、零 `xpr.adapters.okx`、零 `xpr.ports`。
+
+### 15.2 DP 裁决（全部 ACCEPT）
+
+#### DP-11 — 限价单触发源（与协议张力的守约方案）
+
+**冻结接口**：`match(request, current_price: Price, slippage: Decimal) -> list[Fill]` 仅提供标量 `current_price`（= candle.close，由 DP-8 `update_market` 注入），**不暴露 Candle 的 low/high**。
+
+**裁决**：在 M10 标量价接口下，限价触发用 `current_price`（close）作代理——
+
+| 订单类型 | 触发条件 | fill 价 |
+| --- | --- | --- |
+| LIMIT BUY | `Decimal(current_price) <= Decimal(limit_price)` | `limit_price` |
+| LIMIT SELL | `Decimal(current_price) >= Decimal(limit_price)` | `limit_price` |
+
+**理由**：
+1. DP-8 / DP-9 均已冻结为标量 close，改 low/high 需修订 ADR-020 + 协议（重新冻结，超出 M10 范围）；
+2. M8/M9 全链路只产 MARKET 单（已证实 `OrderRequest.price=None`），限价路径在 M10 **休眠**，此简化对当前回测零影响；
+3. 完整 candle high/low 触发标记为**未来 Execution Simulation 增强**（需协议扩展传 Candle 或 high/low），不属于 M10。
+
+#### DP-12 — 市价单滑点方向（默认 `slippage=Decimal("0")`）
+
+| 方向 | fill 价 |
+| --- | --- |
+| BUY | `Price(Decimal(current_price) + slippage)` |
+| SELL | `Price(Decimal(current_price) - slippage)` |
+
+默认 `slippage=0` ⇒ `fill_price = close`，满足 E10 确定性。
+
+#### DP-13 — Fill 构造规则（不负责 fee/timestamp/账户状态）
+
+`MatchingEngine` 仅产出 `Fill` 占位构造（broker 在 `_apply_fills` 覆写 `timestamp/fee/fee_currency`）：
+
+```python
+Fill(
+    trade_id=TradeId(f"sim-{client_order_id}-0"),
+    order_id=ExchangeOrderId(f"sim-{client_order_id}"),   # 与 broker order.exchange_order_id 约定一致
+    symbol=request.symbol,
+    side=request.side,
+    price=fill_price,
+    quantity=request.size,
+    fee=Decimal("0"),            # 占位，broker 覆写
+    fee_currency="USDT",         # 占位，broker 覆写
+    timestamp=Timestamp(0),       # 占位，broker 覆写
+)
+```
+
+- 全量单笔成交（DP-3 禁 partial fill）：`fills` 恰 1 元素，`quantity = request.size`；
+- 确定性（E10 / AC-SB-04）：`trade_id`/`order_id` 由 `request.client_order_id` 确定性派生，**禁止 `uuid4` / `datetime.now()` / `time.time()`**；
+- 兜底：`request.client_order_id is None` 时 `client_order_id = ClientOrderId("backtest")`（休眠路径，保持确定性）。
+
+#### DP-14 — 非 MARKET/LIMIT 订单类型
+
+M10 仅 MARKET / LIMIT 为活跃类型；POST_ONLY / IOC / FOK 不在 M8/M9 产出路径。裁决：**不抛异常、不建 order book、不模拟 maker queue**——
+
+| 类型 | 回落语义 |
+| --- | --- |
+| POST_ONLY | LIMIT 语义（无 maker 队列，触及即成交） |
+| IOC | MARKET 语义（立即以 close±slip 成交） |
+| FOK | MARKET 语义（立即以 close±slip 成交） |
+
+记为 M10 简化（休眠路径），不实现 maker/taker 区分。
+
+### 15.3 撮合语义总表（DP-3 / E10）
+
+| 订单类型 | 触发 | fill 价 | 结果 |
+| --- | --- | --- | --- |
+| MARKET | 立即 | `close ± slippage` | 1 Fill，FILLED |
+| LIMIT BUY | `close <= limit` | `limit` | 触及 1 Fill；否则 `[]`（挂起） |
+| LIMIT SELL | `close >= limit` | `limit` | 触及 1 Fill；否则 `[]`（挂起） |
+| POST_ONLY | 同 LIMIT | `limit` | 简化回落 |
+| FOK / IOC | 同 MARKET | `close ± slippage` | 简化回落 |
+
+**禁止**：order book replay / depth matching / maker queue / partial fill。
+
+### 15.4 冻结后最终架构（Step 10.3）
+
+```
+                Signal
+                   │
+                   ▼
+           TradingEngine
+                   │
+                   ▼
+             OrderPort
+                   │
+         ┌─────────┴──────────┐
+         ▼                    ▼
+     OKX Adapter        SimulationBroker
+                             │
+                             ▼
+                   MatchingEngineProtocol   ← ADR-020 DP-9 冻结
+                             │
+                             ▼
+                       MatchingEngine        ← Step 10.3 实现（本步）
+                             │
+                             ▼
+                          list[Fill]
+                             │
+                             ▼
+                   SimulationBroker._apply_fills
+                             │
+                             ▼
+                    PositionLedgerPort
+```
+
+### 15.5 测试验收 AC（ME-01~10）
+
+| 编号 | 验证 |
+| --- | --- |
+| ME-01 | MARKET BUY 成交（fill 价=close） |
+| ME-02 | MARKET SELL 成交（fill 价=close） |
+| ME-03 | BUY 滑点方向（close + slip） |
+| ME-04 | SELL 滑点方向（close - slip） |
+| ME-05 | LIMIT BUY close-crossing 触及成交 |
+| ME-06 | LIMIT SELL close-crossing 触及成交 |
+| ME-07 | LIMIT 未触发返回 `[]` |
+| ME-08 | 重复输入 Fill 完全一致（确定性） |
+| ME-09 | 无随机 ID（无 `uuid4`） |
+| ME-10 | 零 OKX / `use_cases` 依赖（grep 门禁） |
+
+### 15.6 冻结记录（Freeze Record — Step 10.3）
+
+| DP | 议题 | 裁决 |
+| --- | --- | --- |
+| DP-11 | 限价触发源 | ✅ 标量 close-crossing 代理（`close <= limit` BUY / `close >= limit` SELL）；完整 high/low 触发标记为未来增强 |
+| DP-12 | 滑点方向 | ✅ BUY `close + slip` / SELL `close - slip`；默认 0 |
+| DP-13 | Fill 构造 | ✅ 确定性占位构造 + broker 覆写 fee/timestamp；禁 uuid/时钟 |
+| DP-14 | 非 M/L 类型 | ✅ POST_ONLY→LIMIT、IOC/FOK→MARKET 简化回落，不抛、不建 book |
+
+- **零代码变更**：本步为契约冻结，未触及 `xpr/` 任何源码；`git diff xpr/domain/` 为空。
+- **OBS-10.3-01**：`Fill` docstring 称「不可变值对象」但实际为可变 `@dataclass`（broker 依赖其可变性）。按 G-1 不改动 domain，仅作观察记录；不影响 10.3。
+- **下一步**：Step 10.3.2 实现 `MatchingEngine` + `test_matching_engine.py`（零改 `SimulationBroker`/协议/domain）→ 门禁 → commit + tag `m10-step10.3-matching-engine-v1.0`。

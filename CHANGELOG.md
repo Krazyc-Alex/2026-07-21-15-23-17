@@ -263,6 +263,20 @@
   - **零代码变更**：本步为契约冻结，未触及 `xpr/` 任何源码；`git diff xpr/domain/` 为空。
   - tag：`m10-step10.7-contract-v1.0`。
 
+- **M10 Step 10.7.2（2026-07-30）**：Bootstrap 真实对象装配实现（Step 10.7 CDC 裁决落地，DP-33~39 + OBS-10.7-01~05）。
+  - **新增文件**：
+    - `xpr/entry/backtest.py`：回测组合根。`run_backtest(config) -> BacktestResult`（装配 `HistoricalMarketDataAdapter` + `StrategyRunner` + `TradingEngine` + `SimulationBroker` + `MatchingEngine` + `PositionLedger` + 风控轴）→ `await runner.run()`）；`run_backtest_report(config) -> BacktestMetrics`（= `MetricsCalculator.calculate(run_backtest(config))`，OBS-10.7-03 薄包装）。内部 `_assemble_backtest` 复用装配；`_derive_max_position_size` 由 `initial_balance × leverage` 派生（契约冻结字段集不含该项，按 ADR-012 不扩 `BacktestConfig`）。
+    - `xpr/use_cases/backtest/config.py`：`BacktestConfig`（`@dataclass(frozen=True)` 纯数据：symbol/initial_balance/candles/strategy_config/fee_rate/slippage/leverage），禁 `.env`/OKX/SecretProvider/ConfigLoader/RuntimeMode 判断（DP-39）。
+    - `tests/unit/entry/test_backtest_bootstrap.py`：BT-01~08（单实例身份 / 端到端回放 / 零 OKX 依赖 AST / 模式隔离 AST / 确定性 / 引擎生命周期唯一 / 配置纯净 AST / 报告包装等价）。
+  - **关键实现点**：
+    - 单实例 `PositionLedger` 穿透 `broker`/`account`/`runner`/`engine(order=broker)`（BT-01 锁死 `broker._ledger is runner._ledger is account._ledger`）；`price_feed = broker`（OBS-10.7-04，当前价单一真相源）。
+    - 回测经 `adapter.stream_candles()` 物化合并回放流喂给 `BacktestRunner`（复用适配器自身 merge 逻辑，不改适配器、不改 `ApplicationBootstrap`）。
+    - 引擎生命周期 owner = `BacktestRunner.run()`（DP-38 MODIFY，`start/stop` 各一次，BT-06 计数引擎验证防双重 start）。
+    - 真实成交链被驱动：强上行双周期 K 线触发可操作 LONG 信号 → `engine.on_signal` → `broker` 撮合 → `ledger.apply_fill`（BT-02 `fills_count >= 1`）。
+  - **冲突消解**：删除预存在且与 `backtest.py` 同名的占位包 `xpr/entry/backtest/`（仅 M12 CLI 占位注释，全代码库零引用，且 CLI 明确在 10.7 范围外），使冻结路径 `xpr/entry/backtest.py` 可被正确导入（ADR-012 证据驱动）。
+  - **治理门禁全绿**：ruff `check` = 0；mypy `--strict xpr` = 0（133 文件）；import-linter 4 KEPT；pytest 全量 **1041 passed + 3 skipped**（含 BT-01~08，无回归）；覆盖率 **99%**（新模块 `entry/backtest.py`/`config.py`/`metrics.py`/`backtest_runner.py` 均 **100%**，`position_ledger.py` 97%）；`git diff xpr/domain/` 为空（G-1 domain 零改）。
+  - tag：`m10-step10.7-backtest-bootstrap-v1.0`。
+
 ### Tech Debt (recorded)
 - **TECH-DEBT-008**（修复于 M8 Step 8.0）：OKX 凭证 env 命名漂移（`XPR_OKX__SECRET_KEY` / `XPR_OKX__PASSPHRASE` → `XPR_OKX__API_SECRET` / `XPR_OKX__API_PASSPHRASE`）已统一，源码 grep 归零（AC12）；实盘签名凭证查找恢复一致。
 - **TECH-DEBT-005**（部分落地于 M6 Step 6，沿用）：异步关闭 API `ApplicationBootstrap.shutdown_async()` 已存在；生产 CLI 与 Async Server 分流收口留待真实入口集成。

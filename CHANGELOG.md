@@ -207,6 +207,23 @@
   - **门禁（全绿）**：ruff 0 / mypy --strict 0（125 文件）/ import-linter 4 KEPT / **pytest 994 passed + 3 skipped（docker，未改动），0 failed** / 10 例新测试覆盖 ME-01~10 全分支。
   - tag：`m10-step10.3-matching-engine-v1.0`。
 
+- **M10 Step 10.4.1（2026-07-29）**：PositionLedger + SimulationAccount 边界契约冻结（Contract Freeze，文档型，零代码变更）。
+  - **契约更新**：`docs/M10_BACKTEST_CONTRACT.md` 新增 §16 Step 10.4 Contract Freeze，冻结 DP-15~18 裁决——
+    - DP-15：PositionLedger 单一真相源（positions + balance + `_fills` 历史）；禁 `TradeHistoryPort` / `PortfolioState`；`trades()` 为应用层查询（DP-10 禁入端口）。
+    - DP-16：realized PnL 归 `PositionLedger.apply_fill`（状态突变）；`mark_to_market(price, ts)` 仅派生估值（更新 `unrealized_pnl` / `equity`），不产生状态事件（禁 `PriceEvent`/`EquityEvent`）。
+    - DP-17：`SimulationAccount` 实现 `AccountPort`（async）零状态，委托 `PositionLedgerPort`；`set_leverage` 因端口冻结 5 方法不可达 → accept-no-op（OBS-10.4-05）。
+    - DP-18：方案 A——`SimulationBroker` 算 `fee`，`PositionLedger` 扣 `fee`，禁 `FeeCalculator` / `AccountingEvent`。
+  - **OBS-10.4-01~05**：统一 `Fill.notional_value`（避 `CONTRACT_VALUE` ×100 错位）/ `liquidation_price=None` / `leverage=1` 默认 / `mark_to_market` 标记所有开仓（单标的正确）/ `set_leverage` 端口不可达→no-op。
+  - tag：`m10-step10.4-contract-v1.0`。
+
+- **M10 Step 10.4.2（2026-07-29）**：PositionLedger + SimulationAccount 实现（S4/S5）。
+  - **交付**：新建 `xpr/use_cases/backtest/position_ledger.py`（`PositionLedger` 实现 `PositionLedgerPort`，回测持仓唯一真相源；应用层 `trades()` / `equity_curve()` / `mark_to_market()` / `set_leverage()`；`EquityPoint` 应用层 dataclass）+ 新建 `xpr/adapters/backtest/simulation_account.py`（`SimulationAccount` 实现 `AccountPort`，零状态委托 ledger）；新建单测 `tests/unit/use_cases/backtest/test_position_ledger.py`（11 例 PL-01~11）+ `tests/unit/adapters/backtest/test_simulation_account.py`（3 例 ACC-01~03）。
+  - **资金流（DP-16/DP-18）**：开仓 `frozen += notional/leverage`、`total -= fee`；平仓 `total += realized − fee`、`frozen -= 释放保证金(按比例)`；full close 清零、flip 先平后开反向；`realized = 方向化(min(close,cur) × (exit−entry))`（修复 flip 超量平仓盈亏高估）；`mark_to_market` 更新 `unrealized_pnl` 与 `equity`。
+  - **零依赖（E5）**：`PositionLedger` 仅依赖 domain + ports；`SimulationAccount` 仅依赖 domain + ports（async 包 sync，无 await 反依赖）；真实 `import xpr.adapters.okx` / `xpr.use_cases` = 0；import-linter 4 KEPT 保持。
+  - **Domain Freeze（G-1）**：`git diff xpr/domain/` 空（零改动）；未改 `TradingEngine` / `StrategyRunner` / `SimulationBroker` / `MatchingEngine` / `OrderPort` / `LedgerPort` / `AccountPort`。
+  - **门禁（全绿）**：ruff 0 / mypy --strict 0（128 文件）/ import-linter 4 KEPT / **pytest 1008 passed + 3 skipped，0 failed** / 14 例新测试覆盖 PL-01~11 + ACC-01~03。
+  - tag：`m10-step10.4-position-ledger-v1.0`。
+
 ### Tech Debt (recorded)
 - **TECH-DEBT-008**（修复于 M8 Step 8.0）：OKX 凭证 env 命名漂移（`XPR_OKX__SECRET_KEY` / `XPR_OKX__PASSPHRASE` → `XPR_OKX__API_SECRET` / `XPR_OKX__API_PASSPHRASE`）已统一，源码 grep 归零（AC12）；实盘签名凭证查找恢复一致。
 - **TECH-DEBT-005**（部分落地于 M6 Step 6，沿用）：异步关闭 API `ApplicationBootstrap.shutdown_async()` 已存在；生产 CLI 与 Async Server 分流收口留待真实入口集成。

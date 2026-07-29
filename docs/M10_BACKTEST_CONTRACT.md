@@ -711,3 +711,105 @@ M10 仅 MARKET / LIMIT 为活跃类型；POST_ONLY / IOC / FOK 不在 M8/M9 产�
 - **零代码变更**：本步为契约冻结，未触及 `xpr/` 任何源码；`git diff xpr/domain/` 为空。
 - **OBS-10.3-01**：`Fill` docstring 称「不可变值对象」但实际为可变 `@dataclass`（broker 依赖其可变性）。按 G-1 不改动 domain，仅作观察记录；不影响 10.3。
 - **下一步**：Step 10.3.2 实现 `MatchingEngine` + `test_matching_engine.py`（零改 `SimulationBroker`/协议/domain）→ 门禁 → commit + tag `m10-step10.3-matching-engine-v1.0`。
+
+---
+
+## 16. Step 10.4 Contract Freeze（PositionLedger + SimulationAccount 边界）
+
+- **冻结日期**：2026-07-29
+- **复核结论**：CDC Review **PASS** ✅（DP-15 / DP-16 / DP-17 / DP-18 全部 ACCEPT）
+- **基底 tag**：`m10-step10.3-matching-engine-v1.0`（c71a4dd）
+- **本步 tag**：`m10-step10.4-contract-v1.0`
+- **伴随 ADR**：无新增（ADR-019 / ADR-020 已覆盖；本步仅落实已冻结边界 + DP-16 mark_to_market 收敛）
+
+### 16.1 Scope Freeze（仅 Step 10.4）
+
+| | 项 | 内容 |
+| --- | --- | --- |
+| IN | `xpr/use_cases/backtest/position_ledger.py`（**NEW**） | `PositionLedger` 实现 `PositionLedgerPort`：消费 `Fill` → 维护 `Position` / `Balance` / 内部 `_fills` 历史 + `_equity_curve`；应用层方法 `trades()` / `equity_curve()` / `mark_to_market()` / `set_leverage()` |
+| IN | `xpr/adapters/backtest/simulation_account.py`（**NEW**） | `SimulationAccount` 实现 `AccountPort`（async），**零状态**，委托 `PositionLedgerPort` |
+| IN | `tests/unit/use_cases/backtest/test_position_ledger.py` | 10.4 单测（PL-01~12） |
+| IN | `tests/unit/adapters/backtest/test_simulation_account.py` | 10.4 单测（AccountPort 委托） |
+| EX | 改 `domain/` / `TradingEngine` / `StrategyRunner` / `OrderPort` / `LedgerPort` / `AccountPort` | E1/E2/E3/E4/G-1 |
+| EX | 引入 OKX / aiohttp / websocket / `BacktestEngine` / `portfolio/` | E5/E4/E7 |
+| EX | `trades()` / `equity_curve()` / `metrics()` 进入 `PositionLedgerPort` | DP-10 红线（应用层方法允许，端口禁止） |
+
+### 16.2 DP 裁决（全部 ACCEPT）
+
+#### DP-15 — PositionLedger 真相源边界
+- **裁决：✅ ACCEPT**。采用单一真相源：
+  ```
+  PositionLedger
+      +-- positions (dict[Symbol, Position])
+      +-- balance   (Balance)
+      +-- fills history (list[Fill], 内部)
+  ```
+- 允许应用层查询 `PositionLedger.trades()`（DP-5/DP-10）；**禁止** `PositionLedgerPort.trades()` / `TradeHistoryPort` / `PortfolioState`（避免状态分裂，M10 禁多状态源）。
+- 理由：`Fill → PositionLedger → Position/Balance/AccountSummary` 为唯一账本链路；拆分 PositionManager/BalanceManager/TradeHistory 会制造多真相源。
+
+#### DP-16 — 盈亏计算归属（两部分）
+- **第一部分 Realized PnL：✅ ACCEPT**。平仓 = 状态突变（Position + Balance + PnL 同时改变），归 `PositionLedger.apply_fill` 计算并写入 `total`（例：LONG 100 @1.0 → close @1.2 → realized=(1.2-1.0)*100=20）。
+- **第二部分 mark_to_market：⚠️ ACCEPT（收紧边界）**。允许：
+  ```python
+  PositionLedger.mark_to_market(price: Price, timestamp: Timestamp) -> None
+  ```
+  冻结边界：
+  - **不产生状态事件**：禁止 `apply_mark_event()` / `PriceEvent` / `EquityEvent`；mark 只更新**派生估值状态**（`Position.unrealized_pnl` 与 `Balance.equity`）。
+  - `Fill` 是交易事实，`mark_to_market` 是估值；二者**不能等价**（mark 不进入 `_fills` 历史、不触发 realized PnL）。
+  - 由 `BacktestRunner` 每根 K 线与 `broker.update_market` 同步调用（同一 close 价）。
+
+#### DP-17 — SimulationAccount 边界
+- **裁决：✅ ACCEPT**。结构：
+  ```
+  TradingEngine → AccountPort → SimulationAccount → PositionLedgerPort → PositionLedger
+  ```
+- `SimulationAccount` 实现 `AccountPort` 5 async 方法，内部 `return self._ledger.<sync 方法>`，**零状态**（禁止 `self._balance` / `self._positions`）。
+- 注意 `AccountPort`(async) 与 `PositionLedgerPort`(sync) 接口差异：async 方法内直接调用 sync ledger，无 await 反依赖，import-linter 合规。
+- `set_leverage`：因 `PositionLedgerPort`（DP-10 冻结 5 方法）未暴露该方法，`SimulationAccount.set_leverage` 为 **accept-no-op**（见 OBS-10.4-05）；回测杠杆由构造期 `PositionLedger(leverage=...)` 固定。
+
+#### DP-18 — 费用资金流
+- **裁决：✅ ACCEPT（方案 A）**。责任切分：
+
+  | 组件 | 职责 |
+  | --- | --- |
+  | `SimulationBroker` | 计算 `fill.fee = notional * fee_rate` |
+  | `PositionLedger` | `apply_fill` 内 `Balance.total -= fill.fee`（应用资金变化） |
+  | `Metrics` | 统计手续费 |
+
+- 冻结：ledger **不知道** `fee_rate`、**不计算** `notional*fee_rate`；禁止 `FeeCalculator` / `AccountingEvent` / `FeeEvent`（M10 不需要）。
+
+### 16.3 冻结观察（OBS-10.4-01~05）
+
+- **OBS-10.4-01（单位陷阱，接受）**：统一以 `Fill.notional_value = price × quantity` 为 M10 ledger 计算基准；**不调用** `Position.notional_value`（其含 `CONTRACT_VALUE=100` 合约乘数），避免 margin/PnL ×100 错位。记录：M10 不模拟真实 OKX 合约乘数；未来 M11+ 若需则新增 `ContractSpecification`（禁止预测型设计）。
+- **OBS-10.4-02（接受）**：保持 `Position.liquidation_price = None`（M10 不模拟 maintenance margin / liquidation engine / ADL / bankruptcy price）。
+- **OBS-10.4-03（接受）**：`PositionLedger(leverage=1)` 默认（保守全保证金）；`set_leverage` 仅影响**未来** fill，不回溯历史仓位。
+- **OBS-10.4-04（mark_to_market 多标的语义）**：`mark_to_market(price, ts)` 以 2 参数签名标记**所有开仓** `unrealized_pnl`。M10 单标的（XRP-USDT-SWAP）下正确；多标的需 symbol 参数属未来增强。
+- **OBS-10.4-05（set_leverage 门禁）**：因 `PositionLedgerPort` 冻结为 5 方法（DP-10），`SimulationAccount` 不可经端口设置杠杆 → `set_leverage` 为 accept-no-op（不报错）。`PositionLedger.set_leverage`（应用层方法）仍可被 `BacktestRunner`（持具体 ledger）调用。
+
+### 16.4 资金流模型（Balance Mutation，冻结）
+
+```
+初始: Balance(total=T0, available=T0, frozen=0, equity=T0)
+开仓 fill:  margin = notional / leverage
+            frozen += margin
+            total  -= fee
+            available = total - frozen
+平仓 fill:  realized = 方向化(closed_qty × (exit − entry))
+            total += realized − fee
+            frozen -= 释放保证金(按比例)
+            available = total − frozen
+mark:       Position.unrealized_pnl = 方向化(price − entry) × size
+            Balance.equity = total + Σ open.unrealized_pnl
+```
+
+### 16.5 冻结记录（Freeze Record — Step 10.4）
+
+| DP | 议题 | 裁决 |
+| --- | --- | --- |
+| DP-15 | 真相源边界 | ✅ 单一真相源（positions+balance+_fills）；禁 TradeHistoryPort/PortfolioState |
+| DP-16 | 盈亏归属 | ✅ realized 归 ledger；⚠️ mark_to_market 仅派生估值，不产生事件 |
+| DP-17 | SimulationAccount | ✅ AccountPort facade，零状态；set_leverage 经端口不可达→no-op |
+| DP-18 | 费用资金流 | ✅ 方案 A：broker 算 fee，ledger 扣 fee；禁 FeeCalculator/事件 |
+
+- **零代码变更**：本步为契约冻结，未触及 `xpr/` 任何源码；`git diff xpr/domain/` 为空。
+- **下一步**：Step 10.4.2 实现 `PositionLedger` + `SimulationAccount` + 单测（零改 `domain`/`Broker`/`MatchingEngine`/`TradingEngine`）→ 门禁 → commit + tag `m10-step10.4-position-ledger-v1.0`。

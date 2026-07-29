@@ -255,6 +255,14 @@
   - **治理门禁全绿**：ruff `check` = 0；mypy `--strict xpr` = 0（132 文件）；import-linter 4 KEPT；pytest 全量 **1032 passed + 3 skipped**；覆盖率 **98%**（新模块 `closed_trade.py`/`backtest_runner.py`/`metrics.py` 均 **100%**，`position_ledger.py` 96%）；`git diff xpr/domain/` 为空（G-1 domain 零改）。
   - tag：`m10-step10.6-metrics-v1.0`。
 
+- **M10 Step 10.7.1（2026-07-30）**：Bootstrap 真实对象装配与生命周期边界契约冻结（Step 10.7 CDC Review 裁决，落地 DP-33~39 + OBS-10.7-01~05）。
+  - **证据驱动修正 2 处**：
+    - **DP-38 MODIFY**：原草案假设 bootstrap 管理 `engine.start()/stop()`，与 10.5 冻结事实冲突——`BacktestRunner.run()` 已内含 `engine.start()→replay→engine.stop()`（`backtest_runner.py:105,122`，OBS-10.5-04）。修订后 engine 生命周期 owner 冻结为 `run()`，bootstrap 仅 wire + `await run()` + return，绝不可重复调用。
+    - **OBS-10.7-03 MODIFY**：新增 `run_backtest_report(config) -> BacktestMetrics`（=`MetricsCalculator.calculate(run_backtest(config))`）；禁止创建 `BacktestReport` 聚合类型（ADR-012 禁预测性抽象），`BacktestResult` ownership 不变。
+  - **核心冻结边界**：`xpr/entry/backtest.py`（`run_backtest` + `run_backtest_report`，非草案假设的 `xpr/bootstrap/backtest.py`/`xpr/cli/backtest.py`）；`xpr/use_cases/backtest/config.py`（`BacktestConfig` 纯数据）；同一 `PositionLedger` 实例穿透 `SimulationBroker`/`SimulationAccount`/`BacktestRunner`/`TradingEngine(order=broker)`（BT-01 锁死）；`price_feed = broker`（OBS-10.7-04，`SimulationBroker.update_market` 签名 == `PriceFeedProtocol.update_market`）；回测保留风控轴（OBS-10.7-05，D7）；不碰 `domain`（`RuntimeMode.BACKTEST` 已存在）、不修改 `ApplicationBootstrap`、不接入 OKX/`.env`。
+  - **零代码变更**：本步为契约冻结，未触及 `xpr/` 任何源码；`git diff xpr/domain/` 为空。
+  - tag：`m10-step10.7-contract-v1.0`。
+
 ### Tech Debt (recorded)
 - **TECH-DEBT-008**（修复于 M8 Step 8.0）：OKX 凭证 env 命名漂移（`XPR_OKX__SECRET_KEY` / `XPR_OKX__PASSPHRASE` → `XPR_OKX__API_SECRET` / `XPR_OKX__API_PASSPHRASE`）已统一，源码 grep 归零（AC12）；实盘签名凭证查找恢复一致。
 - **TECH-DEBT-005**（部分落地于 M6 Step 6，沿用）：异步关闭 API `ApplicationBootstrap.shutdown_async()` 已存在；生产 CLI 与 Async Server 分流收口留待真实入口集成。

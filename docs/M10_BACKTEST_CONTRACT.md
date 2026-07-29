@@ -972,3 +972,70 @@ mark:       Position.unrealized_pnl = 方向化(price − entry) × size
 - **证据驱动发现**：`Fill`（`domain/order/entities.py:32`）仅含 `price/quantity/fee/side/timestamp`，**不含 realized_pnl**；`PositionLedger._reduce_or_flip`（:196-203）算得 `realized` 后仅并入 `balance.total` 即丢弃，无累加器/逐笔记录。故 DP-29 原始「输入=Fill」不可行——本冻结据此引入 `ClosedTrade` 由 owner（`PositionLedger`）产出（ADR-012 原则，不绕过）。
 - **零代码变更**：本步为契约冻结，未触及 `xpr/` 任何源码；`git diff xpr/domain/` 为空。
 - **下一步**：Step 10.6.2 实现 `ClosedTrade` + `PositionLedger.closed_trades()` + `BacktestResult.closed_trades` + `MetricsCalculator` + `MC-01~10` 单测 → 门禁（ruff / mypy --strict xpr / import-linter 4 KEPT / pytest / coverage / domain diff 空）→ commit + tag `m10-step10.6-metrics-v1.0`。
+
+## 19. Step 10.7 Contract Freeze（Bootstrap 真实对象装配与生命周期边界）
+
+### 19.1 Scope Freeze（仅 Step 10.7）
+
+本步**仅冻结 Bootstrap 真实对象装配与生命周期边界契约**，零代码变更（实现见 10.7.2）。冻结：
+
+- `xpr/entry/backtest.py`（NEW）：`run_backtest(config: BacktestConfig) -> BacktestResult` + `run_backtest_report(config) -> BacktestMetrics`（薄包装）。
+- `xpr/use_cases/backtest/config.py`（NEW）：`BacktestConfig` 纯数据 dataclass。
+- `tests/unit/entry/test_backtest_bootstrap.py`（NEW）：BT-01~08。
+
+明确**不**在本步引入：domain 修改（G-1，`RuntimeMode.BACKTEST` 已存在）、执行链变更（TradingEngine / SimulationBroker / MatchingEngine / PositionLedger / StrategyRunner 冻结）、`domain/portfolio/` 或 analytics domain（DP-6 沿用）、`BacktestReport` 聚合类型（ADR-012 禁预测性抽象）、`xpr/cli/backtest.py`（当前无真实需求，不提前抽象）、`ApplicationBootstrap` 改动（OBS-10.7-01）。
+
+### 19.2 DP 裁决（全部 ACCEPT，含 2 项 MODIFY）
+
+| DP | 议题 | 裁决 |
+| --- | --- | --- |
+| DP-33 | Bootstrap Ownership | ✅ `xpr/entry/backtest.py`（非草案 `xpr/bootstrap/backtest.py`，该路径不存在）；`run_backtest` 仅 create→wire→`await runner.run()`→return；不负责策略/订单/风控/指标/OKX/配置加载 |
+| DP-34 | Single Instance Identity | ✅ 同一 `PositionLedger` 实例穿透 `SimulationBroker` / `SimulationAccount` / `BacktestRunner` / `TradingEngine(order=broker)`；`price_feed = broker`（OBS-10.7-04）；`broker.ledger is runner.ledger is account._ledger` 锁死 |
+| DP-35 | Dependency Graph | ✅ 新模块属组合根层（同 `bootstrap.py` 权），可 import `adapters`/`use_cases`/`ports`/`domain`；`entry→adapters` 经 import-linter 4 KEPT 验证；禁 `use_cases→entry`、禁 `backtest_runner→HistoricalMarketDataAdapter` |
+| DP-36 | BACKTEST/LIVE Isolation | ✅ `RuntimeMode.BACKTEST` 已存在（`domain/shared/environment.py:26,31`），不碰 domain；独立 `entry/backtest.py` 工厂，业务层零 `if mode==BACKTEST`；不修改 `ApplicationBootstrap.start()` 的 BACKTEST 分支（仍仅跳过 OKX） |
+| DP-37 | StrategyRunner.market | ✅ 注入 `HistoricalMarketDataAdapter`（实现 `MarketDataPort`）为 `market`；**禁止调用 `strategy.start()`**（会建无用后台消费任务 + 订阅簿记），`run()` 直接逐根 `process_candle` 驱动（DP-24）；adapter 无 `start()/stop()`（OBS-10.7-02） |
+| DP-38 | Lifecycle Ownership | ⚠️ **MODIFY**（与冻结 10.5 冲突）：原草案「engine 生命周期归 bootstrap」不可行——`BacktestRunner.run()` 已内含 `await engine.start()`→replay→`await engine.stop()`（`backtest_runner.py:105,122`，OBS-10.5-04）。修订后：对象创建/接线=`entry/backtest.py`；Engine start/stop=`BacktestRunner.run()`（**不可移动**）；Candle replay=`BacktestRunner`；Position state=`PositionLedger`；Metrics=`MetricsCalculator`。bootstrap 不得重复调用 engine 生命周期 |
+| DP-39 | Config Boundary | ✅ 新增 `BacktestConfig`（纯数据，禁读 `.env`/`OKX_*`/`SecretProvider`/`ConfigLoader`）；`run_backtest(config)` 入口 |
+| OBS-10.7-01 | 不扩全局 DI | ✅ 独立 `entry/backtest.py`，不注入 `ApplicationBootstrap` 的 `DIContainer`；`ApplicationBootstrap` BACKTEST 分支保持 no-op 跳过 OKX |
+| OBS-10.7-02 | 不模拟 realtime lifecycle | ✅ `HistoricalMarketDataAdapter` 仅 `subscribe/unsubscribe` 簿记 + `stream_candles`，无 `start()/stop()`，无需模拟实时生命周期 |
+| OBS-10.7-03 | Result→Metrics wrapper | ⚠️ **MODIFY**：`run_backtest()` 返回 `BacktestResult`（DP-22 原始输出，ownership 不变）；为满足 AC-BT-05 加薄包装 `run_backtest_report(config) -> BacktestMetrics` = `MetricsCalculator.calculate(run_backtest(config))`；**不创建 `BacktestReport` 类型**、不引入聚合层 |
+| OBS-10.7-04 | price_feed=broker | ✅ `SimulationBroker.update_market(price, timestamp)` 签名 == `PriceFeedProtocol.update_market`（`_protocols.py:25`），故生产接线 `price_feed = broker`，单一当前价真相源，避免 FakePriceFeed 双价源 |
+| OBS-10.7-05 | 风控轴保留 | ✅ 回测须保留风控轴（D7）：`InMemoryRiskAdapter` + `FundSafetyContext` + `RiskGate(rules=[])` + `PositionTracker` + `InMemoryRepositoryAdapter` + `InMemoryEventStoreAdapter` + `LoggingNotificationAdapter`（同 M8 live/paper，零 OKX） |
+
+### 19.3 冻结装配图（实现须严格对齐）
+
+```
+BacktestConfig
+      │  (symbol / initial_balance / candles / strategy_config / fee_rate / slippage / leverage)
+      ▼
+run_backtest(config)  ── [xpr/entry/backtest.py]
+      │
+      ├─ ledger    = PositionLedger(starting_balance, leverage=...)   ← 真相源
+      ├─ matcher   = MatchingEngine()
+      ├─ broker    = SimulationBroker(ledger, matcher, fee_rate, slippage)   ← 持 ledger；实现 PriceFeedProtocol
+      ├─ account   = SimulationAccount(ledger)                                  ← 持同一 ledger（DP-17 零状态 facade）
+      ├─ risk/fund_safety/gate/tracker/repo/store/notifier  = 内存/in-memory 实现（零 OKX）
+      ├─ engine    = TradingEngine(order=broker, market=adapter, account=account, ...)  ← order 即 broker
+      ├─ adapter   = HistoricalMarketDataAdapter(candles)            ← 实现 MarketDataPort
+      ├─ strategy  = StrategyRunner(market=adapter, engine=engine, config=strategy_config)
+      ├─ price_feed= broker                                              ← OBS-10.7-04（共享 _current_price）
+      └─ runner    = BacktestRunner(candles, strategy, price_feed, ledger)  ← 持同一 ledger
+      │
+      ▼
+await runner.run()   ── 内含 engine.start() → 逐根①+②+③ → engine.stop()（DP-21 / OBS-10.5-04）
+      │
+      ▼
+BacktestResult  ──→  MetricsCalculator.calculate()  ──→  BacktestMetrics   （run_backtest_report 薄包装）
+```
+
+### 19.4 冻结观察（OBS，全 ACCEPT）
+
+- **关键证据（ADR-012）**：`xpr/entry/bootstrap.py:207-209` 的 `BACKTEST` 分支**仅提前 return**，不装配回测链——本步为**新建独立组合根**（`entry/backtest.py`），非补全 `ApplicationBootstrap`。
+- **DP-38 冲突来源**：10.5 已冻结 `run()` 拥有 engine 生命周期（OBS-10.5-04）。草案假设 bootstrap 管理 engine 生命周期，与冻结事实矛盾，故 MODIFY。实现层 `run_backtest` 只能 wire + `await run()` + return，绝不可再 `engine.start()/stop()`。
+- **DP-34 单实例强制**：BT-01 锁死 `broker.ledger is runner.ledger is account._ledger is engine.order._ledger`；否则 fill 写入 A、equity 读 B，回测静默错误但无异常（最危险的一致性 bug）。
+- **OBS-10.7-03 禁止 `BacktestReport`**：`BacktestResult` 与 `BacktestMetrics` 已满足结果解释需求，新增聚合层属预测性抽象（ADR-012），禁止。
+
+### 19.5 冻结记录（Freeze Record — Step 10.7）
+
+- **零代码变更**：本步为契约冻结，未触及 `xpr/` 任何源码；`git diff xpr/domain/` 为空。
+- **下一步**：Step 10.7.2 实现 `xpr/entry/backtest.py` + `xpr/use_cases/backtest/config.py` + `tests/unit/entry/test_backtest_bootstrap.py`（BT-01~08）→ 门禁（ruff / mypy --strict xpr / import-linter 4 KEPT / pytest / coverage≥90% / domain diff 空）→ commit + tag `m10-step10.7-backtest-bootstrap-v1.0`。

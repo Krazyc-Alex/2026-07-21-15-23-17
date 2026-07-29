@@ -7,6 +7,8 @@ get_all_positions / get_balance / get_account_summary（sync，与端口一致�
 应用层附加方法（不在端口内，DP-10 合规）：
 - ``trades()``：Trade Ledger（成交序列），供 Metrics 消费（DP-5）。
 - ``equity_curve()``：Equity Curve（权益快照序列），供 Metrics 消费（DP-5）。
+- ``closed_trades()``：Closed Trade Ledger（已平仓交易序列），承载 realized pnl 唯一
+  真相，供 Step 10.6 Metrics 消费（DP-31 / OBS-10.6-01）。
 - ``mark_to_market()``：派生估值（仅更新 unrealized_pnl / equity，不产生事件，DP-16）。
 - ``set_leverage()``：仅影响未来 fill（OBS-10.4-03）。
 
@@ -26,6 +28,7 @@ from xpr.domain.order.entities import Fill
 from xpr.domain.shared.position_side import PositionSide
 from xpr.domain.shared.types import Price, Quantity, Symbol, Timestamp
 from xpr.ports.ledger_port import PositionLedgerPort
+from xpr.use_cases.backtest.closed_trade import ClosedTrade
 
 
 @dataclass
@@ -61,6 +64,10 @@ class PositionLedger(PositionLedgerPort):
         )
         self._positions: dict[Symbol, Position] = {}
         self._fills: list[Fill] = []
+        self._closed_trades: list[ClosedTrade] = []
+        # 开仓时间戳追踪（DP-31：ClosedTrade.opened_at 来源）。Position.timestamp 在每次
+        # fill 后被覆盖，不能反映「腿」的真实开仓时间，故在 ledger 内并行维护。
+        self._opened_at: dict[Symbol, Timestamp] = {}
         self._equity_curve: list[EquityPoint] = [
             EquityPoint(
                 timestamp=self._clock,
@@ -125,6 +132,13 @@ class PositionLedger(PositionLedgerPort):
         """Equity Curve（权益快照序列），供 Metrics 消费（DP-5）。"""
         return list(self._equity_curve)
 
+    def closed_trades(self) -> list[ClosedTrade]:
+        """Closed Trade Ledger（已平仓交易序列），供 Step 10.6 Metrics 消费（DP-31）。
+
+        ``realized_pnl`` / ``fee`` 的唯一真相源；Metrics 仅读取，禁重算（DP-29）。
+        """
+        return list(self._closed_trades)
+
     def mark_to_market(self, price: Price, timestamp: Timestamp) -> None:
         """派生估值：更新所有开仓 ``unrealized_pnl`` 与 ``Balance.equity``。
 
@@ -148,6 +162,7 @@ class PositionLedger(PositionLedgerPort):
 
     def _open_new(self, fill: Fill) -> Position:
         side = PositionSide.LONG if fill.side.is_buy else PositionSide.SHORT
+        self._opened_at[fill.symbol] = fill.timestamp
         notional = fill.notional_value
         margin = notional / Decimal(self._leverage)
         self._balance.frozen += margin
@@ -200,6 +215,24 @@ class PositionLedger(PositionLedgerPort):
             realized = (Decimal(exit_price) - Decimal(entry)) * closed
         else:
             realized = (Decimal(entry) - Decimal(exit_price)) * closed
+        # DP-31：平仓手续费按实际平仓比例分摊（部分/全平 = fill.fee；反手按比例）。
+        close_fee = fill.fee * (closed / Decimal(close_size))
+        # DP-31 / OBS-10.6-01：捕获已实现盈亏为交易结果事实（所有平仓分支共一笔）。
+        # realized_pnl 的 owner 是 PositionLedger；Metrics 仅读取，禁重算。
+        opened_at = self._opened_at.get(position.symbol, fill.timestamp)
+        self._closed_trades.append(
+            ClosedTrade(
+                symbol=position.symbol,
+                side=cur_side,
+                entry_price=entry,
+                exit_price=exit_price,
+                quantity=Quantity(closed),
+                realized_pnl=realized,
+                fee=close_fee,
+                opened_at=opened_at,
+                closed_at=fill.timestamp,
+            )
+        )
         self._balance.total += realized - fill.fee
 
         if Decimal(close_size) < Decimal(cur_size):
@@ -238,6 +271,8 @@ class PositionLedger(PositionLedgerPort):
         rem_notional = Decimal(exit_price) * Decimal(remainder)
         rem_margin = rem_notional / Decimal(self._leverage)
         new_side = PositionSide.SHORT if cur_side.is_long else PositionSide.LONG
+        # 新反向腿的开仓时间 = 本次反手 fill 时间（DP-31：opened_at 追踪）。
+        self._opened_at[position.symbol] = fill.timestamp
         self._balance.frozen -= position.margin
         self._balance.frozen += rem_margin
         return Position(

@@ -246,6 +246,15 @@
   - **DP-32 数值约定全冻结**：total_return / max_drawdown / sharpe（risk_free=0, annualization=1, std==0→0）/ win_rate / profit_factor（双零→0, profit>0&loss=0→`Infinity`）/ avg_win / avg_loss 公式与边界；空结果全体 0；全程 `Decimal`（含 `stddev` 用 `Decimal.sqrt()`）确定性。
   - tag：`m10-step10.6-contract-v1.0`。
 
+- **M10 Step 10.6.2（2026-07-29）**：Metrics 绩效指标实现（Step 10.6 Implementation，落地 DP-26~32）。
+  - **新增 `xpr/use_cases/backtest/closed_trade.py`**：`ClosedTrade`（`@dataclass(frozen=True)`，应用层结果类型，禁入 domain，DP-31/G-1），承载单笔平仓 `realized_pnl`/`fee`/`opened_at`/`closed_at` 等交易结果事实。
+  - **修改 `position_ledger.py`**：维护 `self._closed_trades` + 并行 `self._opened_at`（Position.timestamp 被每次 fill 覆盖，故 ledger 内追踪开仓时间，OBS-10.6-01）；`_reduce_or_flip` 在平仓分支捕获 `realized` 为 `ClosedTrade`（部分平仓按 `closed=min(close,cur)` 记一笔；反手仅平仓部分记一笔，超出开新反向腿，OBS-10.6-01）；新增 `closed_trades()` 访问器（owner 暴露已实现盈亏，DP-29/DP-31）。`realized_pnl` 唯一真相源仍为 `PositionLedger`，Metrics 仅读取。
+  - **修改 `backtest_runner.py`**：`BacktestResult` 加法扩展 `closed_trades: list[ClosedTrade]` 字段（DP-22/DP-27 原 `equity_curve`/`fills` 语义不变），`run()` 注入 `ledger.closed_trades()`。
+  - **新增 `xpr/use_cases/backtest/metrics.py`**：`MetricsCalculator.calculate(BacktestResult) -> BacktestMetrics`（DP-26 纯结果层），`BacktestMetrics` 冻结 8 字段（total_return/max_drawdown/sharpe/win_rate/profit_factor/avg_win/avg_loss/trade_count）；全程 `Decimal`（含 `Decimal.sqrt()` 计算 stddev），禁 float/随机/时钟/网络（DP-30）；依赖边界仅 `BacktestResult`/`EquityPoint`/`ClosedTrade`，零 `PositionLedger`/`SimulationBroker`/`adapters`（MC-09 AST 校验）。
+  - **新增 `tests/unit/use_cases/backtest/test_metrics.py`**：MC-01~11（含 DP-31 部分平仓/反手捕获验证），全部纯 `Decimal` 断言。
+  - **治理门禁全绿**：ruff `check` = 0；mypy `--strict xpr` = 0（132 文件）；import-linter 4 KEPT；pytest 全量 **1032 passed + 3 skipped**；覆盖率 **98%**（新模块 `closed_trade.py`/`backtest_runner.py`/`metrics.py` 均 **100%**，`position_ledger.py` 96%）；`git diff xpr/domain/` 为空（G-1 domain 零改）。
+  - tag：`m10-step10.6-metrics-v1.0`。
+
 ### Tech Debt (recorded)
 - **TECH-DEBT-008**（修复于 M8 Step 8.0）：OKX 凭证 env 命名漂移（`XPR_OKX__SECRET_KEY` / `XPR_OKX__PASSPHRASE` → `XPR_OKX__API_SECRET` / `XPR_OKX__API_PASSPHRASE`）已统一，源码 grep 归零（AC12）；实盘签名凭证查找恢复一致。
 - **TECH-DEBT-005**（部分落地于 M6 Step 6，沿用）：异步关闭 API `ApplicationBootstrap.shutdown_async()` 已存在；生产 CLI 与 Async Server 分流收口留待真实入口集成。

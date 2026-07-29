@@ -30,6 +30,7 @@ from xpr.domain.market.candle import Candle
 from xpr.domain.order.entities import Fill
 from xpr.domain.shared.types import Timestamp
 from xpr.use_cases.backtest._protocols import PriceFeedProtocol
+from xpr.use_cases.backtest.closed_trade import ClosedTrade
 from xpr.use_cases.backtest.position_ledger import EquityPoint, PositionLedger
 from xpr.use_cases.strategy.runner import StrategyRunner
 
@@ -51,6 +52,8 @@ class BacktestResult:
         fills_count: 成交笔数（== ``len(fills)``）。
         equity_curve: 权益曲线原始序列（``EquityPoint``）。
         fills: 成交记录原始序列（``Fill``）。
+        closed_trades: 已平仓交易结果序列（``ClosedTrade``），承载 realized pnl 唯一
+            真相（owner = PositionLedger，DP-31）；供 Step 10.6 Metrics 纯计算消费。
     """
 
     start_time: Timestamp
@@ -60,6 +63,7 @@ class BacktestResult:
     fills_count: int
     equity_curve: list[EquityPoint]
     fills: list[Fill]
+    closed_trades: list[ClosedTrade]
 
 
 class BacktestRunner:
@@ -126,4 +130,5 @@ class BacktestRunner:
             fills_count=len(trades),
             equity_curve=self._ledger.equity_curve(),
             fills=trades,
+            closed_trades=self._ledger.closed_trades(),
         )

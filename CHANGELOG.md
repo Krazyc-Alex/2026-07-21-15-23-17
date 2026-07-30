@@ -307,6 +307,13 @@
   - **登记未决（非阻断，只登记不改）**：OBS-10.7.2-01（`_derive_max_position_size` 单位语义，LOW，Deferred M11 Strategy/Execution Review）/ OBS-10.7.2-02（MatchingEngine 工厂，LOW，ADR-012 不抽象）/ OBS-10.5-01（Fill ID 跨 run 非确定，记技术债）/ OBS-10.8-01（IV-04 比对排除非确定 ID 字段）。
   - tag：`m10-step10-complete-v1.0`。
 
+- **M11 Step 11.1.2（2026-07-30）Strategy / Execution Boundary Contract Freeze（仅文档，零生产代码）**：承接 OBS-10.7.2-01。
+  - **证据审查（M11.1.1，ADR-012 只读）**：确认 OBS-10.7.2-01 HOLDS，重定为 **Backtest Bootstrap Unit Boundary Violation**（MEDIUM，非阻断）。根因：`xpr/entry/backtest.py:_derive_max_position_size`（:48-55）返回 `int(balance.total)*leverage`=USDT 名义价，喂入 `max_position_size`（合约张数）槽，被 `OrderIntent.from_signal`（:95）当张数消费 → 单位错配；LIVE 自洽（`RiskConfig.max_position_size`="最大持仓量（张）"，`engine.py:167` 透传）。
+  - **新增 `docs/M11_STRATEGY_EXECUTION_BOUNDARY.md`**：§0 已证实状态 / §1 Boundary Map / §2 Unit Contract Table / §3 OBS 终裁 / §4 ADR-021 / §5 M11.2 范围（显式 `max_position_size` 入参、禁 bootstrap 价格隐式推导）。
+  - **ADR-021（Position Quantity Unit Contract）**：原草案 "ADR-014" 因 `ADR-014-okx-adapter-bundle.md` 已占用，按 `docs/adr/README.md` "编号递增不复用" 规则定编 ADR-021；冻结 `max_position_size`=合约张数（不表名义价），USDT↔张数换算仅限 Capital Boundary。新增 `docs/adr/ADR-021-position-quantity-unit-contract.md` 并补全 `docs/adr/README.md` 注册表（017~021）。
+  - **冻结边界（EX）**：不修改 `xpr/domain/` / `xpr/use_cases/trading/` / `OrderIntent` / `TradingEngine` / OKX 适配器；`Strategy/Execution` 边界不变。
+  - tag：`m11-step11.1.2-contract-v1.0`。
+
 ### Tech Debt (recorded)
 - **TECH-DEBT-008**（修复于 M8 Step 8.0）：OKX 凭证 env 命名漂移（`XPR_OKX__SECRET_KEY` / `XPR_OKX__PASSPHRASE` → `XPR_OKX__API_SECRET` / `XPR_OKX__API_PASSPHRASE`）已统一，源码 grep 归零（AC12）；实盘签名凭证查找恢复一致。
 - **TECH-DEBT-005**（部分落地于 M6 Step 6，沿用）：异步关闭 API `ApplicationBootstrap.shutdown_async()` 已存在；生产 CLI 与 Async Server 分流收口留待真实入口集成。

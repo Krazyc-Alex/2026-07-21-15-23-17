@@ -22,6 +22,11 @@
 | [ADR-014](ADR-014-okx-adapter-bundle.md) | OKX 适配器 Bundle 暴露生命周期句柄 | Accepted | 2026-07-27 |
 | [ADR-015](ADR-015-runtime-mode-resolution-paper-default.md) | Runtime Mode Resolution and Fail-Safe Paper Default | Accepted | 2026-07-27 |
 | [ADR-016](ADR-016-runtime-mode-composition-gate.md) | Runtime Mode Component Composition Gate | Accepted | 2026-07-27 |
+| [ADR-017](ADR-017-trading-engine-responsibility-boundary.md) | Trading Engine 职责边界 | Accepted | 2026-07-29 |
+| [ADR-018](ADR-018-strategy-layer-boundary-and-signal-lifecycle.md) | 策略层边界与 Signal 生命周期 | Accepted | 2026-07-29 |
+| [ADR-019](ADR-019-backtest-execution-boundary.md) | 回测执行边界 | Accepted | 2026-07-29 |
+| [ADR-020](ADR-020-simulation-broker-boundary.md) | Simulation Broker Boundary | Accepted | 2026-07-29 |
+| [ADR-021](ADR-021-position-quantity-unit-contract.md) | Position Quantity Unit Contract | Accepted | 2026-07-30 |
 
 ## 规则
 

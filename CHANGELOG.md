@@ -290,6 +290,23 @@
   - **零代码变更**：本步为契约冻结，未触及 `xpr/` 任何源码；`git diff xpr/domain/` 为空。
   - tag：`m10-step10.8-contract-v1.0`。
 
+- **M10 Step 10.8.2（2026-07-30）**：Integration Validation 端到端闭环验证实现（Step 10.8 CDC 裁决落地，IV-01~05）。
+  - **新增文件**：`tests/integration/test_backtest_validation.py`（IV-01~05，`@pytest.mark.integration`，5 例）。纯验证，零生产代码变更（§20 EX 边界）。
+  - **IV-01 Result→Metrics 闭环**：`run_backtest_report(config) == MetricsCalculator.calculate(await run_backtest(config))`；并独立重算 `total_return`/`max_drawdown`/`win_rate`/`profit_factor` 与返回 `BacktestMetrics` 字段逐一对齐（DP-26 / OBS-10.7-03 薄包装，纯计算无第二状态源）。
+  - **IV-02 多周期排序**：`stream_candles()` 断言 `keys == sorted(keys)`（key=`(open_time, interval.value)`，二元组排序键，非单 timestamp）；`run_backtest` 处理全部 K 线（`len(equity_curve) >= len(merged)+1`、`fills_count >= 1`、`end_time == merged[-1].close_time`）。
+  - **IV-03 ClosedTrade 黑盒重放**：`_expected_closed_trades` 预言机按 `result.fills` 顺序重放净仓位，对每笔 opposing fill 推定期望 `ClosedTrade`（`quantity = min(fill.qty, pos_before)`、side = 平仓前方向、realized_pnl 符号与 `(side, exit vs entry)` 一致、`fee >= 0`、`opened_at <= closed_at`）；**强制 `len(closed_trades) > 0` 且 partial-close 必须发生**（round-trip 数据集末笔 SELL 10000 vs 剩余多仓 7440 → 部分平仓，防空验证）；flip 可选不强制（ADR-012 不预测策略 sizing）。
+  - **IV-04 确定性复跑**：同 config 双跑比对 `equity_curve` / `closed_trades`（金融字段：symbol/side/entry/exit/quantity/pnl/fee/opened_at/closed_at）/ `metrics`（Decimal 等式禁 float approx）；排除非确定字段 `trade_id`/`order_id`/`client_order_id`/`uuid`（OBS-10.8-01）；成交数量一致。
+  - **IV-05 安全边界 AST**：扫描回测模块集（`entry/backtest.py` + `use_cases/backtest/*` + `adapters/backtest/*`）禁 OKX / aiohttp / websocket / SecretProvider / ConfigLoader / os.getenv / datetime.now / time.time / random / uuid4（DP-36 / DP-39 / AC-BT-03），零违反。
+  - **治理门禁全绿**：ruff `check` = 0；mypy `--strict xpr` = 0（133 文件）；import-linter 4 KEPT；pytest 全量 **1046 passed + 3 skipped**（新增 IV-01~05，无回归）；覆盖率 **96.74%**（≥90%，测试文件 `omit`）；`git diff xpr/domain/` 为空（G-1 domain 零改）。
+  - tag：`m10-step10.8-integration-validation-v1.0`。
+
+- **M10 Complete（2026-07-30）**：回测系统（Backtest System）里程碑正式关闭。
+  - **范围（10.1~10.8 全交付）**：领域准备 → 回测核心（HistoricalMarketDataAdapter / SimulationBroker / SimulationAccount）→ 仿真撮合层（MatchingEngine，DP-9）→ 仓位账本（PositionLedger，DP-15/16）→ 回测执行（BacktestRunner，DP-19~25）→ Metrics（MetricsCalculator + ClosedTrade，DP-26~32）→ Bootstrap 组合根（entry/backtest.py + BacktestConfig，DP-33~39）→ 集成验证（test_backtest_validation.py，IV-01~05，§20）。
+  - **架构铁律（全程遵守）**：domain 零改（G-1）；回测适配器零 `import xpr.adapters.okx`/aiohttp/websocket（E5）；确定性无随机无实时钟（E10 / DP-30，全 `Decimal`）；风控轴（RiskGate + FundSafetyContext + CircuitBreaker）贯穿（D7）；`BacktestRunner.run()` 唯一入口不进常驻生命周期（DP-19/38）。
+  - **10.9 Full Gate（全绿）**：ruff `check` = 0；mypy `--strict xpr` = 0（133 文件）；import-linter **4 KEPT**；pytest 全量 **1046 passed + 3 skipped**；覆盖率 **96.74%**（≥90%）；`git diff xpr/domain/` 空；契约 tag `domain-frozen-v1.0` / `m10-step10.7-contract-v1.0` / `m10-step10.7-backtest-bootstrap-v1.0` / `m10-step10.8-contract-v1.0` / `m10-step10.8-integration-validation-v1.0` 均存在；BACKTEST 模块集 AST 零真实禁止依赖（仅 docstring 陈述禁令）。
+  - **登记未决（非阻断，只登记不改）**：OBS-10.7.2-01（`_derive_max_position_size` 单位语义，LOW，Deferred M11 Strategy/Execution Review）/ OBS-10.7.2-02（MatchingEngine 工厂，LOW，ADR-012 不抽象）/ OBS-10.5-01（Fill ID 跨 run 非确定，记技术债）/ OBS-10.8-01（IV-04 比对排除非确定 ID 字段）。
+  - tag：`m10-step10-complete-v1.0`。
+
 ### Tech Debt (recorded)
 - **TECH-DEBT-008**（修复于 M8 Step 8.0）：OKX 凭证 env 命名漂移（`XPR_OKX__SECRET_KEY` / `XPR_OKX__PASSPHRASE` → `XPR_OKX__API_SECRET` / `XPR_OKX__API_PASSPHRASE`）已统一，源码 grep 归零（AC12）；实盘签名凭证查找恢复一致。
 - **TECH-DEBT-005**（部分落地于 M6 Step 6，沿用）：异步关闭 API `ApplicationBootstrap.shutdown_async()` 已存在；生产 CLI 与 Async Server 分流收口留待真实入口集成。

@@ -100,7 +100,12 @@ def _round_trip_candles() -> dict[CandleInterval, list[Candle]]:
 
 
 def _make_config(candles: dict[CandleInterval, list[Candle]]) -> BacktestConfig:
-    """构造回测配置（缩短 EMA 周期以在少量 K 线内触发信号；不改生产默认语义）。"""
+    """构造回测配置（缩短 EMA 周期以在少量 K 线内触发信号；不改生产默认语义）。
+
+    注意（M11.2）：``max_position_size=Quantity(Decimal("10000"))`` 为**显式合约张数**，
+    非 ``balance.total * leverage`` 推导值（旧 ``_derive_max_position_size`` 已删，ADR-021）。
+    数值恰等于旧推导值，但语义已变；保留 10000 以维持 IV-03 partial-close 强约束动力学。
+    """
     return BacktestConfig(
         symbol=_SYM,
         initial_balance=Balance(
@@ -117,6 +122,7 @@ def _make_config(candles: dict[CandleInterval, list[Candle]]) -> BacktestConfig:
             ema_fast_period=3,
             ema_slow_period=6,
         ),
+        max_position_size=Quantity(Decimal("10000")),
         fee_rate=Decimal("0.0005"),
         slippage=Decimal("0"),
         leverage=1,

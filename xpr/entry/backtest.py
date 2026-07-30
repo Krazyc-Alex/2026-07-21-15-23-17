@@ -22,6 +22,8 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
+
 from xpr.adapters.backtest.historical_market_data import HistoricalMarketDataAdapter
 from xpr.adapters.backtest.matching_engine import MatchingEngine
 from xpr.adapters.backtest.simulation_account import SimulationAccount
@@ -43,16 +45,6 @@ from xpr.use_cases.trading.config import TradingEngineConfig
 from xpr.use_cases.trading.engine import TradingEngine
 from xpr.use_cases.trading.position_tracker import PositionTracker
 from xpr.use_cases.trading.risk_gate import RiskGate
-
-
-def _derive_max_position_size(config: BacktestConfig) -> int:
-    """由 ``initial_balance`` 与 ``leverage`` 派生基础单位下单上限（名义价 1.0）。
-
-    仅用于 ``OrderIntent`` 尺寸换算（``size = max(1, round(max_position_size*strength))``）；
-    不引入额外配置字段（DP-39 冻结字段集）。保证 ``notional <= balance*leverage``，
-    回测不爆仓（XRP-USDT-SWAP 名义价 < 1 时更宽松）。
-    """
-    return int(config.initial_balance.total) * config.leverage
 
 
 async def _assemble_backtest(
@@ -89,10 +81,18 @@ async def _assemble_backtest(
     event_store_adapter = InMemoryEventStoreAdapter()
     notification_adapter = LoggingNotificationAdapter()
     fund_safety = FundSafetyContext()
+    # ADR-021：max_position_size 为显式合约张数（Quantity），不再由 balance*leverage 推导。
+    # 桥接：Quantity(Decimal) → int 为同单位（张数）提取；合约张数须为整数，禁止小数截断。
+    quantity_value = int(config.max_position_size)
+    if Decimal(quantity_value) != config.max_position_size:
+        raise ValueError(
+            f"BacktestConfig.max_position_size 必须为整数合约张数（禁止小数截断），"
+            f"收到 {config.max_position_size}"
+        )
     engine_config = TradingEngineConfig(
         leverage=config.leverage,
         margin_mode=MarginMode.CROSS,
-        max_position_size=_derive_max_position_size(config),
+        max_position_size=quantity_value,
     )
     risk_gate = RiskGate(risk=risk_adapter, fund_safety=fund_safety, rules=[])
     position_tracker = PositionTracker()

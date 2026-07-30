@@ -4,9 +4,10 @@
 ``ConfigLoader`` / ``RuntimeMode`` 判断（DP-39）；纯值对象，零端口引用（ADR-012 G-2 无
 预测型抽象）。
 
-依据 §19 冻结字段集：``symbol / initial_balance / candles / strategy_config /
-fee_rate / slippage / leverage``。引擎下单尺寸所需的 ``max_position_size`` 不在此列，
-由组合根按既有字段派生（见 ``xpr/entry/backtest.py``），不扩展本配置（ADR-012）。
+依据 §19 冻结字段集（M11 修订）：``symbol / initial_balance / candles / strategy_config /
+max_position_size / fee_rate / slippage / leverage``。``max_position_size`` 为显式
+**合约张数**（Contract Quantity，``Quantity`` 类型），由调用方在构造时提供，禁止由
+``balance*leverage`` 推导（ADR-021；原 ``_derive_max_position_size`` 已删除）。
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ from decimal import Decimal
 
 from xpr.domain.account.balance import Balance
 from xpr.domain.market.candle import Candle, CandleInterval
-from xpr.domain.shared.types import Symbol
+from xpr.domain.shared.types import Quantity, Symbol
 from xpr.use_cases.strategy.config import StrategyConfig
 
 
@@ -30,6 +31,8 @@ class BacktestConfig:
         initial_balance: 初始账户余额（USDT）。
         candles: 按周期分组的已闭合历史 K 线，喂入 ``HistoricalMarketDataAdapter``。
         strategy_config: 策略配置（双周期 / 指标周期 / 强度尺度）。
+        max_position_size: 最大持仓数量（合约张数，``Quantity``）；金融风险参数，
+            必须显式提供，无默认值（ADR-021）。
         fee_rate: 成交手续费率（``Decimal``，如 ``Decimal("0.0005")``）。
         slippage: 滑点（``Decimal``，默认 0）。
         leverage: 杠杆倍数（默认 1）。
@@ -39,6 +42,7 @@ class BacktestConfig:
     initial_balance: Balance
     candles: Mapping[CandleInterval, Sequence[Candle]]
     strategy_config: StrategyConfig
+    max_position_size: Quantity
     fee_rate: Decimal
     slippage: Decimal = Decimal("0")
     leverage: int = 1

@@ -10,8 +10,11 @@
 from __future__ import annotations
 
 import ast
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
+
+import pytest
 
 from xpr.adapters.backtest.historical_market_data import HistoricalMarketDataAdapter
 from xpr.adapters.backtest.matching_engine import MatchingEngine
@@ -26,7 +29,8 @@ from xpr.domain.fund_safety.safety_context import FundSafetyContext
 from xpr.domain.market.candle import Candle, CandleInterval
 from xpr.domain.order.entities import Order
 from xpr.domain.order.value_objects import MarginMode
-from xpr.domain.shared.types import Price, Quantity, Symbol, Timestamp
+from xpr.domain.shared.types import ClientOrderId, Interval, Price, Quantity, Symbol, Timestamp
+from xpr.domain.strategy.signal import Signal, SignalDirection
 from xpr.entry.backtest import _assemble_backtest, run_backtest, run_backtest_report
 from xpr.use_cases.backtest.backtest_runner import BacktestRunner
 from xpr.use_cases.backtest.config import BacktestConfig
@@ -36,6 +40,7 @@ from xpr.use_cases.strategy.config import StrategyConfig
 from xpr.use_cases.strategy.runner import StrategyRunner
 from xpr.use_cases.trading.config import TradingEngineConfig
 from xpr.use_cases.trading.engine import TradingEngine
+from xpr.use_cases.trading.order_intent import OrderIntent
 from xpr.use_cases.trading.position_tracker import PositionTracker
 from xpr.use_cases.trading.risk_gate import RiskGate
 
@@ -101,6 +106,7 @@ def _make_config() -> BacktestConfig:
             ema_fast_period=3,
             ema_slow_period=6,
         ),
+        max_position_size=Quantity(Decimal("10000")),
         fee_rate=Decimal("0.0005"),
         slippage=Decimal("0"),
         leverage=1,
@@ -236,7 +242,7 @@ async def test_bt06_engine_lifecycle_only_once() -> None:
     engine_config = TradingEngineConfig(
         leverage=config.leverage,
         margin_mode=MarginMode.CROSS,
-        max_position_size=int(config.initial_balance.total) * config.leverage,
+        max_position_size=int(config.max_position_size),
     )
     risk_gate = RiskGate(risk=risk_adapter, fund_safety=fund_safety, rules=[])
     position_tracker = PositionTracker()
@@ -284,3 +290,95 @@ async def test_bt08_report_wrapper_equivalence() -> None:
     report = await run_backtest_report(config)
     expected = MetricsCalculator.calculate(result)
     assert report == expected
+
+
+# --- BT-UNIT-01：BacktestConfig.Quantity → TradingEngineConfig.int → OrderIntent.size 单位保持 ---
+
+def _make_actionable_long_signal(strength: Decimal = Decimal("1.0")) -> Signal:
+    """构造可操作多头信号（仅用于 OrderIntent.from_signal 公共 API 验证，不触私有成员）。"""
+    return Signal(
+        symbol=_SYMBOL,
+        direction=SignalDirection.LONG,
+        strength=strength,
+        interval=Interval("15m"),
+        close_price=Price(Decimal("0.55")),
+        timestamp=Timestamp(1_700_000_000_000),
+        reason="bt-unit-fixture",
+    )
+
+
+async def test_btunit01_config_quantity_bridges_to_int() -> None:
+    """BacktestConfig.max_position_size(Quantity) 经装配桥接提取为同合约数 int（无截断）。
+
+    ``int(config.max_position_size) == 10000`` 证明桥接仅做同单位(Decimal→int)提取，
+    而非 balance*leverage(=10000) 推导（数值巧合但来源不同，由 BT-UNIT-02 异值证伪推导）。
+    """
+    config = _make_config()  # max_position_size = Quantity(Decimal("10000"))
+    assert int(config.max_position_size) == 10_000
+    # 桥接在装配内被实际执行（run_backtest 调用 _assemble_backtest），happy path 不抛且产出合法结果。
+    result = await run_backtest(config)
+    assert result.fills_count >= 1
+
+
+async def test_btunit01_quantity_flows_to_order_intent_size() -> None:
+    """max_position_size(int 合约张数) 经未改动的 OrderIntent.from_signal 公共 API → size: Quantity。
+
+    验证链路 BacktestConfig.Quantity → TradingEngineConfig.int → OrderIntent.size，
+    单位保持合约张数（Quantity 仍为张数），采用 ADR-021 冻结的 from_signal 公共 API。
+    """
+    config = _make_config()
+    signal = _make_actionable_long_signal(strength=Decimal("0.8"))
+    intent = OrderIntent.from_signal(
+        signal,
+        leverage=1,
+        margin_mode=MarginMode.CROSS,
+        max_position_size=int(config.max_position_size),
+        client_order_id=ClientOrderId("bt-unit-01"),
+    )
+    expected_units = max(1, round(int(config.max_position_size) * float(signal.strength)))
+    assert intent.size == Quantity(Decimal(expected_units))
+
+
+# --- BT-UNIT-02：_derive_max_position_size 已删，sizing 来源为显式 500 而非 balance*leverage=10000 ---
+
+def test_btunit02_derive_function_removed() -> None:
+    """AST 校验 xpr/entry/backtest.py 不再定义 _derive_max_position_size。"""
+    source = _ENTRY_BACKTEST_PATH.read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    func_names = [n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)]
+    assert "_derive_max_position_size" not in func_names
+
+
+async def test_btunit02_sizing_uses_explicit_not_balance() -> None:
+    """异值 500 证明 sizing = 500×strength，而非 10000(balance*leverage)×strength。
+
+    结构证明 bug 已消除：即便 balance*leverage=10000 与旧值巧合，实际 sizing 仅取显式 500。
+    """
+    config = replace(_make_config(), max_position_size=Quantity(Decimal("500")))
+    signal = _make_actionable_long_signal(strength=Decimal("0.8"))
+    intent = OrderIntent.from_signal(
+        signal,
+        leverage=1,
+        margin_mode=MarginMode.CROSS,
+        max_position_size=int(config.max_position_size),
+        client_order_id=ClientOrderId("bt-unit-02"),
+    )
+    from_explicit = max(1, round(500 * float(signal.strength)))  # 400
+    from_balance = max(1, round(10_000 * float(signal.strength)))  # 8000
+    assert intent.size == Quantity(Decimal(from_explicit))
+    assert intent.size != Quantity(Decimal(from_balance))
+    # 端到端公共结果：首笔多头成交 quantity ≤ 500（显式上限），绝非 ~10000（旧推导）。
+    result = await run_backtest(config)
+    assert result.fills_count >= 1
+    first_long = next(f for f in result.fills if f.side.is_buy)
+    assert Decimal(first_long.quantity) <= Decimal("500")
+
+
+# --- 桥接整数校验：禁止小数合约张数静默截断 ---
+
+async def test_btunit_bridge_rejects_fractional_contracts() -> None:
+    """max_position_size=Quantity(Decimal("10.5")) 在装配桥接处须抛 ValueError（禁截断）。"""
+    config = replace(_make_config(), max_position_size=Quantity(Decimal("10.5")))
+    with pytest.raises(ValueError):
+        await _assemble_backtest(config)
+

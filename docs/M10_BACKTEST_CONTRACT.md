@@ -1039,3 +1039,64 @@ BacktestResult  ──→  MetricsCalculator.calculate()  ──→  BacktestMet
 
 - **零代码变更**：本步为契约冻结，未触及 `xpr/` 任何源码；`git diff xpr/domain/` 为空。
 - **下一步**：Step 10.7.2 实现 `xpr/entry/backtest.py` + `xpr/use_cases/backtest/config.py` + `tests/unit/entry/test_backtest_bootstrap.py`（BT-01~08）→ 门禁（ruff / mypy --strict xpr / import-linter 4 KEPT / pytest / coverage≥90% / domain diff 空）→ commit + tag `m10-step10.7-backtest-bootstrap-v1.0`。
+
+---
+
+## 20. Step 10.8 Contract Freeze（Integration Validation 端到端闭环验证边界）
+
+### 20.1 Scope Freeze（仅 Step 10.8，纯验证，零生产代码）
+
+本步**仅冻结 Integration Validation 测试计划与禁止边界**，零生产代码变更（实现见 10.8.2）。目标：验证
+`Historical Candle Dataset → run_backtest() → BacktestResult → MetricsCalculator → BacktestMetrics` 的**端到端闭环一致性**，
+并锁定跨 run 确定性、安全边界。
+
+#### IN（交付）
+
+| ID | 项 | 内容 |
+| --- | --- | --- |
+| T1 | **集成验证测试文件** | 新建 `tests/integration/test_backtest_validation.py`（`@pytest.mark.integration`），含 IV-01~05 五个集成测试。 |
+| T2 | **IV-01 Result→Metrics 闭环** | 断言 `run_backtest_report(config) == MetricsCalculator.calculate(await run_backtest(config))`；并独立重算 `win_rate` / `profit_factor` / `total_return` / `max_drawdown` 与返回的 `BacktestMetrics` 字段逐一对齐（DP-26 / OBS-10.7-03 MODIFY）。 |
+| T3 | **IV-02 多周期排序** | 构造 15m + 1h 交错时间戳数据集；断言 `HistoricalMarketDataAdapter.stream_candles()` 产出序列按 `(open_time, interval.value)` **非降序**（冻结排序键为二元组，非单 timestamp）；`run_backtest` 必须处理全部 K 线（`fills_count >= 1`，`equity_curve` 含每根采样）。 |
+| T4 | **IV-03 ClosedTrade 正确性（黑盒重放预言机）** | 上行→下行 round-trip 数据集驱动回测 → 取 `result.fills` 顺序重放净仓位，对**每笔 opposing fill 推定期望 ClosedTrade**（期望 `quantity = min(fill.qty, pos_before)`、期望 `side = 平仓前仓位方向`）；与 `result.closed_trades`（1:1 同序）逐条比对 `quantity` / `side` / `realized_pnl` 符号与 `(side, exit vs entry)` 一致性 / `fee >= 0` / `opened_at <= closed_at`。**强制要求 `len(result.closed_trades) > 0`（partial-close 必须发生，防空验证）**；flip 属可选（若数据自然产生则断言新反向腿存在，不人为构造）。 |
+| T5 | **IV-04 确定性复跑** | 同 `config` 双跑；逐条比对 `equity_curve`（timestamp/equity/balance）、`closed_trades`（金融字段：opened_at/closed_at/side/quantity/entry_price/exit_price/realized_pnl/fee）、`metrics`（Decimal 等式，禁 float approx）。**排除非确定字段**：`trade_id` / `order_id` / `client_order_id` / `uuid`（OBS-10.8-01）。 |
+| T6 | **IV-05 安全边界 AST** | AST 扫描回测模块集（`xpr/entry/backtest.py` / `xpr/use_cases/backtest/*` / `xpr/adapters/backtest/*`）：禁止 `xpr.adapters.okx` / `aiohttp` / `websocket` / `SecretProvider` / `ConfigLoader` / `os.getenv` / `datetime.now` / `time.time` / `random` / `uuid4`（除 M8 既有，回测路径不可新增）（DP-36 / DP-39 / AC-BT-03）。 |
+
+#### EX（明确禁止，防范围蔓延）
+
+| ID | 禁止项 |
+| --- | --- |
+| E8 | **不新增 / 修改 `xpr/` 任何生产代码**；不引入新类型 / 端口 / 组合根。 |
+| E9 | **不修改 `domain/`**（G-1）、不改 10.5 `BacktestRunner` / 10.6 `MetricsCalculator` / 10.7 `entry/backtest.py` / `BacktestConfig`——本步仅验证其已冻结闭环。 |
+| E10 | **不新增 `BacktestReport` 聚合**（OBS-10.7-03 沿用）；不重复覆盖单元行为（flip 已在 MC-11 / BT 覆盖，10.8 目标为 Integration Closure 非 Strategy Validation）。 |
+| E11 | **不预测 / 反向工程策略下单尺寸**（ADR-012）：IV-03 用 fills 黑盒重放预言机交叉校验，不绑定策略参数 / 信号周期 / `strength` / `sizing`。 |
+
+### 20.2 IV 裁决（全部 ACCEPT）
+
+| IV | 议题 | 裁决 |
+| --- | --- | --- |
+| IV-01 | Result→Metrics 闭环 | ✅ `run_backtest_report(config)` 等价于 `MetricsCalculator.calculate(await run_backtest(config))`；不引入 BacktestReport / MetricsService / ReportAggregator |
+| IV-02 | Multi Period Ordering | ✅ 排序断言验证 `keys == sorted(keys)`（key = `(open_time, interval.value)`），非仅单 timestamp 升序（10:00 15m 与 10:00 1h 同 timestamp 但 interval 有序） |
+| IV-03 | ClosedTrade Correctness | ✅ fill 黑盒重放预言机；**partial-close 必须发生 + `len(closed_trades) > 0` 强制**；flip 可选（自然产生才断言）；不人为修改策略参数 / 添加测试 hack 制造 flip |
+| IV-04 | Deterministic Replay | ✅ 双跑比对；排除 `trade_id/order_id/client_order_id/uuid`；金融字段 Decimal 等式比对，禁 float approx（DP-30 已冻结 Decimal） |
+| IV-05 | Safety Boundary | ✅ AST 扫描回测模块集禁 OKX / aiohttp / websocket / SecretProvider / ConfigLoader / os.getenv / datetime.now / time.time / random / uuid4 |
+
+### 20.3 OBS 登记（全部 ACCEPT REGISTERED）
+
+| OBS | 议题 | Severity / Owner / Deferred | 状态 |
+| --- | --- | --- | --- |
+| OBS-10.7.2-01 | `_derive_max_position_size` 单位语义：`initial_balance.total × leverage` 返回 USDT 名义价，但 `OrderIntent.from_signal` 的 `size` 将其当作 XRP quantity 单位；当前 XRP<1 掩盖放大未暴露 | LOW / Owner: Trading Domain / Deferred: M11 Strategy/Execution Review | ✅ 登记，10.8 **只登记不改**（属 Order sizing domain semantics，非 Integration Validation 问题） |
+| OBS-10.7.2-02 | `_assemble_backtest` 内 `MatchingEngine()` 每次新建；未来 M11 多策略/多品种/多账户疑似需 `MatchingEngineFactory` | LOW / 当前 one backtest one engine 无重复需求 | ✅ 登记，不处理（ADR-012：未出现真实重复，不抽象） |
+| OBS-10.8-01 | Fill ID 跨 run 非确定（OBS-10.5-01 既有）：`trade_id`/`order_id`/`client_order_id` 非确定，IV-04 比对 `closed_trades`/`equity_curve` 时比较金融字段，不比较 ID | ACCEPT / 纳入 §20 | ✅ 登记 |
+
+### 20.4 冻结测试布局与门禁
+
+- **测试位置**：`tests/integration/test_backtest_validation.py`；`tests/integration/` 已被 `pyproject.toml` 的 `testpaths=["tests"]` 发现，无需新增 pytest 配置（既有 `tests/integration/test_backtest_isolation.py` 已验证该布局）。
+- **标记**：全部 IV 测试标 `@pytest.mark.integration`（与 `test_backtest_isolation.py` 约定一致）。
+- **数据集约定**：复用 BT 的 `_make_candle` 形态（high=close+1, low=close-1 满足 OHLC 不变量）；round-trip 用缩短 EMA（`trend_ema_period=5, ema_fast=3, ema_slow=6`）确保少量 K 线内触发信号；若数据集未产生 opposing fill，测试显式 `assert` 失败并给出调整提示（不静默通过）。
+- **门禁（10.8.2 Implementation 后）**：ruff 0 / mypy --strict `xpr` 0（测试不在 `xpr/` 内，不污染）/ import-linter 4 KEPT（测试目录不被检查）/ pytest 全绿 / 覆盖率≥90%（测试文件 `omit`，已覆盖模块不受影响）/ `git diff xpr/domain/` 空。
+- **提交**：commit + tag `m10-step10.8-integration-validation-v1.0`。
+
+### 20.5 冻结记录（Freeze Record — Step 10.8）
+
+- **零代码变更**：本步为契约冻结，未触及 `xpr/` 任何源码；`git diff xpr/domain/` 为空。
+- **下一步**：Step 10.8.2 实现 `tests/integration/test_backtest_validation.py`（IV-01~05，对应 T1~T6）→ 门禁（ruff / mypy --strict xpr / import-linter 4 KEPT / pytest / coverage≥90% / domain diff 空）→ commit + tag `m10-step10.8-integration-validation-v1.0`。

@@ -277,6 +277,19 @@
   - **治理门禁全绿**：ruff `check` = 0；mypy `--strict xpr` = 0（133 文件）；import-linter 4 KEPT；pytest 全量 **1041 passed + 3 skipped**（含 BT-01~08，无回归）；覆盖率 **99%**（新模块 `entry/backtest.py`/`config.py`/`metrics.py`/`backtest_runner.py` 均 **100%**，`position_ledger.py` 97%）；`git diff xpr/domain/` 为空（G-1 domain 零改）。
   - tag：`m10-step10.7-backtest-bootstrap-v1.0`。
 
+- **M10 Step 10.8.1（2026-07-30）**：Integration Validation 端到端闭环验证边界契约冻结（Step 10.8 CDC Review 裁决，落地 IV-01~05 + OBS-10.7.2-01/02 登记 + OBS-10.8-01 登记）。
+  - **纯验证冻结，零生产代码变更**：仅冻结测试计划与禁止边界，验证 `Historical Candle Dataset → run_backtest() → BacktestResult → MetricsCalculator → BacktestMetrics` 端到端闭环一致性。
+  - **IV 裁决（全 ACCEPT）**：
+    - **IV-01 Result→Metrics 闭环**：`run_backtest_report(config) == MetricsCalculator.calculate(await run_backtest(config))`，不引入 BacktestReport / MetricsService / ReportAggregator（DP-26 / OBS-10.7-03 MODIFY）。
+    - **IV-02 多周期排序**：断言 `stream_candles()` 按 `(open_time, interval.value)` 非降序（二元组排序键，非单 timestamp；10:00 15m 与 10:00 1h 同 ts 但 interval 有序），`run_backtest` 处理全部 K 线。
+    - **IV-03 ClosedTrade 正确性**：fills 黑盒重放预言机交叉校验（期望 `quantity = min(fill.qty, pos_before)`、side = 平仓前方向）；**强制 `len(closed_trades) > 0`（partial-close 必须发生，防空验证）**；flip 可选（自然产生才断言新反向腿）；不人为构造策略 hack（ADR-012）。
+    - **IV-04 确定性复跑**：同 config 双跑比对 `equity_curve` / `closed_trades`（金融字段）/ `metrics`（Decimal 等式禁 float approx）；排除非确定字段 `trade_id`/`order_id`/`client_order_id`/`uuid`（OBS-10.8-01）。
+    - **IV-05 安全边界 AST**：扫描回测模块集禁 OKX / aiohttp / websocket / SecretProvider / ConfigLoader / os.getenv / datetime.now / time.time / random / uuid4（DP-36 / DP-39 / AC-BT-03）。
+  - **OBS 登记（全 ACCEPT REGISTERED）**：OBS-10.7.2-01（`_derive_max_position_size` 单位语义，LOW，Owner Trading Domain，Deferred M11，只登记不改）/ OBS-10.7.2-02（`MatchingEngine()` 每次新建，LOW，ADR-012 不抽象）/ OBS-10.8-01（Fill ID 跨 run 非确定，IV-04 比对排除 ID）。
+  - **EX 禁止边界**：不新增/修改 `xpr/` 任何生产代码；不修改 `domain/`、10.5 `BacktestRunner`、10.6 `MetricsCalculator`、10.7 `entry/backtest.py`、`BacktestConfig`；不新增 `BacktestReport`；不预测/反向工程策略 sizing（ADR-012）。
+  - **零代码变更**：本步为契约冻结，未触及 `xpr/` 任何源码；`git diff xpr/domain/` 为空。
+  - tag：`m10-step10.8-contract-v1.0`。
+
 ### Tech Debt (recorded)
 - **TECH-DEBT-008**（修复于 M8 Step 8.0）：OKX 凭证 env 命名漂移（`XPR_OKX__SECRET_KEY` / `XPR_OKX__PASSPHRASE` → `XPR_OKX__API_SECRET` / `XPR_OKX__API_PASSPHRASE`）已统一，源码 grep 归零（AC12）；实盘签名凭证查找恢复一致。
 - **TECH-DEBT-005**（部分落地于 M6 Step 6，沿用）：异步关闭 API `ApplicationBootstrap.shutdown_async()` 已存在；生产 CLI 与 Async Server 分流收口留待真实入口集成。

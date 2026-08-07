@@ -12,7 +12,9 @@ C9（WebSocket 生命周期由 bootstrap 统一关闭）。
   三个端口之上，**额外暴露 ``ws`` 与 ``session`` 句柄**——这是 C9 优雅关闭所必需的
   （``bootstrap.shutdown`` 需 ``ws.disconnect()`` 并关闭共享 session），属最小、必要的扩展。
 - 运行模式 → OKX ``simulated`` 标志：``LIVE`` → 0（实盘），其余（``PAPER`` / ``BACKTEST``）
-  → 1（模拟盘）。使用 ``model_copy`` 派生配置，**不污染**调用方传入的 ``OKXConfig``。
+  → 1（模拟盘）。使用 ``model_copy`` 派生配置，**不污染**调用方传入的 ``OKXConfig``；
+  ``simulated`` 同时注入 ``OKXSigner``，使模拟盘请求携带 ``x-simulated-trading: 1`` 头
+  （ADR-022 P0-2，M12.3.1 打通此前 dead end）。
 - 工厂本身不导入 DI 容器（保持可单测、无副作用）；容器注册由 ``ApplicationBootstrap`` 完成。
 """
 
@@ -98,7 +100,9 @@ def build_okx_adapters(
     okx_config = config.model_copy(update={"simulated": _derive_simulated(mode)})
 
     session = aiohttp.ClientSession()
-    signer = OKXSigner(secrets)
+    # ADR-022 P0-2（M12.3.1）：打通此前 dead end —— 将运行模式派生的 simulated 标志
+    # 注入签名器，使其 sign_rest 在模拟盘下携带 x-simulated-trading: 1 头。
+    signer = OKXSigner(secrets, simulated=okx_config.simulated)
     rate_limiter = TokenBucketRateLimiter()
     time_sync = TimeSync()
 

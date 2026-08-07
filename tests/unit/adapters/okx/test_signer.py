@@ -66,3 +66,34 @@ class TestOKXSigner:
         empty = OKXSigner(EnvSecretProvider({}))
         with pytest.raises(SecretNotFoundError):
             empty.sign_rest(_OFFICIAL_TS, "GET", _OFFICIAL_PATH)
+
+    def test_sign_rest_adds_simulated_header(self) -> None:
+        """模拟盘（simulated=1）请求头须携带 x-simulated-trading: 1（ADR-022 P0-2）。"""
+        signer = OKXSigner(
+            EnvSecretProvider(
+                {
+                    "XPR_OKX__API_KEY": "test-key",
+                    "XPR_OKX__API_SECRET": _OFFICIAL_SECRET,
+                    "XPR_OKX__API_PASSPHRASE": "test-pass",
+                }
+            ),
+            simulated=1,
+        )
+        headers = signer.sign_rest(_OFFICIAL_TS, "GET", _OFFICIAL_PATH)
+        assert headers["x-simulated-trading"] == "1"
+        # 既有鉴权头不受影响
+        assert headers["OK-ACCESS-SIGN"] == _OFFICIAL_SIGN
+
+    def test_sign_rest_without_simulated_header(self) -> None:
+        """实盘（simulated=0，默认）请求头不得携带 x-simulated-trading（ADR-022 P0-2）。"""
+        signer = OKXSigner(
+            EnvSecretProvider(
+                {
+                    "XPR_OKX__API_KEY": "test-key",
+                    "XPR_OKX__API_SECRET": _OFFICIAL_SECRET,
+                    "XPR_OKX__API_PASSPHRASE": "test-pass",
+                }
+            ),
+            simulated=0,
+        )
+        assert "x-simulated-trading" not in signer.sign_rest(_OFFICIAL_TS, "GET", _OFFICIAL_PATH)

@@ -80,6 +80,61 @@ def _environment_to_mode(environment: str) -> RuntimeMode:
     return _ENVIRONMENT_MODE_MAP[environment]
 
 
+class LiveSafetyGateError(RuntimeError):
+    """LIVE 模式安全门禁拒绝（C3 红线，ADR-022 P0-1）。
+
+    LIVE 要求生产级 Risk/Repository/EventStore/Notification 适配器；任一仍为最小内存
+    占位实现即违反 C3 红线，组合根必须启动失败，禁止仅记日志放行。
+    """
+
+
+def _enforce_live_safety_gate(
+    mode: RuntimeMode,
+    risk: RiskPort,
+    repository: RepositoryPort[Order],
+    event_store: EventStorePort,
+    notification: NotificationPort,
+) -> None:
+    """LIVE 模式安全门禁（ADR-022 P0-1）。
+
+    依据 ADR-022 §3：``RuntimeMode.LIVE`` 下，若任一执行支撑端口仍为最小内存占位实现
+    （``InMemoryRiskAdapter`` / ``InMemoryRepositoryAdapter`` / ``InMemoryEventStoreAdapter`` /
+    ``LoggingNotificationAdapter``），则禁止启动真实资金路径，直接拒绝。
+
+    PAPER / BACKTEST 不受影响（门禁仅针对 LIVE）。判定基于入口层可知的具体实现类型
+    （ARCH-064），不向 Domain/Port 引入 ``production_ready`` 等标记（ADR-012 禁止预测型设计）。
+
+    Args:
+        mode: 运行模式。
+        risk: 风控端口实现。
+        repository: 仓储端口实现。
+        event_store: 事件存储端口实现。
+        notification: 通知端口实现。
+
+    Raises:
+        LiveSafetyGateError: LIVE 下任一端口为占位适配器。
+    """
+    if mode is not RuntimeMode.LIVE:
+        return
+
+    placeholder_checks: tuple[tuple[str, object, type[object]], ...] = (
+        ("Risk", risk, InMemoryRiskAdapter),
+        ("Repository", repository, InMemoryRepositoryAdapter),
+        ("EventStore", event_store, InMemoryEventStoreAdapter),
+        ("Notification", notification, LoggingNotificationAdapter),
+    )
+    blocked = [
+        name
+        for name, adapter, placeholder_type in placeholder_checks
+        if isinstance(adapter, placeholder_type)
+    ]
+    if blocked:
+        raise LiveSafetyGateError(
+            "LIVE 模式安全门禁拒绝启动（C3 红线，ADR-022 P0-1）："
+            f"以下端口仍为最小内存占位实现，须接入生产级适配器：{', '.join(blocked)}"
+        )
+
+
 class ApplicationBootstrap:
     """系统启动器。
 
@@ -210,14 +265,8 @@ class ApplicationBootstrap:
 
         okx_config = self._config.okx
         secrets = EnvSecretProvider()
-        adapters = build_okx_adapters(okx_config, secrets, self._mode)
-        self._okx_ws = adapters.ws
-        self._okx_session = adapters.session
-        self._container.register(OrderPort, adapters.order)
-        self._container.register(MarketDataPort, adapters.market)
-        self._container.register(AccountPort, adapters.account)
 
-        # M8（8.6）：交易核心组合根 —— 仅 PAPER/LIVE（BACKTEST 已在上方 return，ADR-016）。
+        # M8（8.6）：交易核心组合根支撑端口 —— 仅 PAPER/LIVE（BACKTEST 已在上方 return，ADR-016）。
         # 组合 RiskPort + TradingEngine（注入四端口 + 支撑端口 + FundSafetyContext +
         # RiskGate + PositionTracker），形成 Signal->RiskGate->OrderIntent->Execution->Position 闭环。
         # C3：最小内存 adapter 仅用于 paper/dev。LIVE 下为占位实现，生产级
@@ -226,10 +275,27 @@ class ApplicationBootstrap:
         repository_adapter: RepositoryPort[Order] = InMemoryRepositoryAdapter[Order]()
         event_store_adapter = InMemoryEventStoreAdapter()
         notification_adapter = LoggingNotificationAdapter()
+
+        # ADR-022 P0-1（M12.3.1）：LIVE C3 安全门禁 —— 在 OKX 装配之前（内存适配器不联网）
+        # 前移，使 LIVE 在创建任何 OKX 会话/引擎前即被拒绝，无网络副作用、无资源泄漏。
+        _enforce_live_safety_gate(
+            self._mode,
+            risk_adapter,
+            repository_adapter,
+            event_store_adapter,
+            notification_adapter,
+        )
         self._container.register(RiskPort, risk_adapter)
         self._container.register(RepositoryPort, repository_adapter)
         self._container.register(EventStorePort, event_store_adapter)
         self._container.register(NotificationPort, notification_adapter)
+
+        adapters = build_okx_adapters(okx_config, secrets, self._mode)
+        self._okx_ws = adapters.ws
+        self._okx_session = adapters.session
+        self._container.register(OrderPort, adapters.order)
+        self._container.register(MarketDataPort, adapters.market)
+        self._container.register(AccountPort, adapters.account)
 
         fund_safety = FundSafetyContext()
         engine_config = TradingEngineConfig(
@@ -268,12 +334,6 @@ class ApplicationBootstrap:
         self._strategy_runner = strategy_runner
         self._container.register(StrategyRunner, strategy_runner)
         await strategy_runner.start()
-
-        if self._mode is RuntimeMode.LIVE:
-            _logger.critical(
-                "LIVE 模式暂用最小内存 adapter 占位（C3 红线）："
-                "生产级 Risk/Repository/EventStore/Notification 实现须在实盘前接入"
-            )
 
     async def _dispose_resources(self) -> None:
         """释放数据库引擎、Redis 客户端与 OKX 适配器资源（异步）。

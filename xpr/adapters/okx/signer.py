@@ -37,14 +37,19 @@ class OKXSigner:
     满足 OKX-024/025/026 与 C10。不持有明文凭证，惰性从 ``SecretProvider`` 获取。
     """
 
-    def __init__(self, secrets: SecretProvider) -> None:
+    def __init__(self, secrets: SecretProvider, *, simulated: int = 0) -> None:
         """初始化签名器。
 
         Args:
             secrets: 密钥提供者（如 ``EnvSecretProvider``），提供 API key / secret /
                 passphrase。
+            simulated: OKX ``simulated`` 标志（0=实盘，1=模拟盘）。模拟盘下 ``sign_rest``
+                会在请求头附加 ``x-simulated-trading: 1``。默认 0（实盘，保守）。
+                该值由工厂依据运行模式注入（Factory 决策、Signer 执行），签名器自身
+                不推断运行模式（ADR-022 P0-2）。
         """
         self._secrets = secrets
+        self._simulated = simulated
 
     def _api_key(self) -> str:
         return self._secrets.get_secret(OKX_API_KEY_ENV)
@@ -90,16 +95,21 @@ class OKXSigner:
 
         Returns:
             含 ``OK-ACCESS-KEY`` / ``OK-ACCESS-SIGN`` / ``OK-ACCESS-TIMESTAMP`` /
-            ``OK-ACCESS-PASSPHRASE`` 的头部字典。
+            ``OK-ACCESS-PASSPHRASE`` 的头部字典；模拟盘（``simulated == 1``）额外含
+            ``x-simulated-trading: 1``（ADR-022 P0-2）。
         """
         prehash = f"{timestamp}{method}{request_path}{body}"
         signature = self._hmac_sha256(self._secret(), prehash)
-        return {
+        headers = {
             "OK-ACCESS-KEY": self._api_key(),
             "OK-ACCESS-SIGN": signature,
             "OK-ACCESS-TIMESTAMP": timestamp,
             "OK-ACCESS-PASSPHRASE": self._passphrase(),
         }
+        if self._simulated == 1:
+            # 模拟盘路由隔离：请求头携带 x-simulated-trading=1（OKX 语义，仅模拟盘）。
+            headers["x-simulated-trading"] = "1"
+        return headers
 
     def sign_login(self, timestamp: str) -> dict[str, str]:
         """生成 WS 私有频道登录消息参数（OKX-027）。

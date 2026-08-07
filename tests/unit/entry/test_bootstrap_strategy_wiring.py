@@ -14,8 +14,10 @@ import asyncio
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 from xpr.domain.shared.types import Symbol
-from xpr.entry.bootstrap import ApplicationBootstrap
+from xpr.entry.bootstrap import ApplicationBootstrap, LiveSafetyGateError
 from xpr.ports.market_data_port import MarketDataPort
 from xpr.use_cases.strategy.runner import StrategyRunner
 from xpr.use_cases.trading.engine import TradingEngine
@@ -39,17 +41,17 @@ class TestBootstrapStrategyRuntimeMode:
 
         asyncio.run(_run())
 
-    def test_live_registers_engine_and_runner(
+    def test_live_startup_rejected_by_safety_gate(
         self, config_dir: Path, env_file: Path, network_isolated_okx: None
     ) -> None:
-        """LIVE：TradingEngine + StrategyRunner 均已注册。"""
+        """LIVE：以最小内存占位适配器进入真实资金路径被 C3 安全门禁拒绝（ADR-022 P0-1）。"""
 
         async def _run() -> None:
             bs = ApplicationBootstrap("live", config_dir, env_file)
             bs.configure()
-            await bs.start()
-            assert bs.container.has(TradingEngine) is True
-            assert bs.container.has(StrategyRunner) is True
+            with pytest.raises(LiveSafetyGateError):
+                await bs.start()
+            # 门禁在 OKX 装配前触发，须清理 configure() 创建的 DB/Redis 资源。
             await bs.shutdown_async()
 
         asyncio.run(_run())

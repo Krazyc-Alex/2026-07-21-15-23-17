@@ -28,6 +28,7 @@
 | [ADR-020](ADR-020-simulation-broker-boundary.md) | Simulation Broker Boundary | Accepted | 2026-07-29 |
 | [ADR-021](ADR-021-position-quantity-unit-contract.md) | Position Quantity Unit Contract | Accepted | 2026-07-30 |
 | [ADR-022](ADR-022-execution-readiness-boundary.md) | Execution Readiness Boundary | Accepted | 2026-08-07 |
+| [ADR-023](ADR-023-private-execution-event-boundary.md) | Private Execution Event Boundary | Accepted | 2026-08-08 |
 
 ## 规则
 

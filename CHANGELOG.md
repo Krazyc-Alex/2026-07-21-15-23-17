@@ -26,6 +26,9 @@
 ## [Unreleased]
 
 ### Added
+- **M11.2 ✅ COMPLETE（2026-07-30）**：Backtest Bootstrap Unit Contract（`m11-step11.2-bootstrap-unit-contract-v1.0`）正式关闭。OBS-10.7.2-01 结构性消除（`BacktestConfig.max_position_size: Quantity` 必填显式 + 装配桥接整数张校验；`balance*leverage` 不再作 sizing 源）；域零改（G-1）、use_cases/trading 零改（G-2）；1051 passed/3 skip、coverage 96.75%、ruff0/mypy0/import-linter4KEPT/domain diff空。
+- **M12 Step 12.1（2026-08-07）Execution Readiness Evidence Collection（CDC Review 只读证）**：NEW `docs/M12_EXECUTION_READINESS.md`。7 区域证据（OrderPort PARTIAL / OrderStatus PARTIAL / WS 私有频道 fills MISSING / cancel-retry-timeout READY / reconciliation PARTIAL / rate limit READY / paper→live 门禁 PARTIAL）+ 仿真对照 + 合并 GAP/OBS（P0: G7-3 LIVE C3 硬阻断、G7-1/7-2 模拟盘路由头；P1: G3-1~3 WS fills、G2-1 expired 映射、G1-2 Fill 实体；P2: G1-1/G5-*/G4-*/G6-*）。待用户裁决 → M12.2 Contract Freeze（拟定 ADR-022）。
+- **M12 Step 12.2（2026-08-07）Contract Freeze（doc-only，`m12-step12.2-execution-readiness-v1.0`）**：NEW `docs/M12_EXECUTION_READINESS_BOUNDARY.md`（§0~§8 执行边界契约）+ `docs/adr/ADR-022-execution-readiness-boundary.md` + README 注册表补 ADR-022。冻结 BACKTEST→PAPER→SMALL LIVE 执行边界/适配器职责/模拟盘隔离/安全准入；P0-2(`x-simulated-trading:1` 头隔离)、P0-1(LIVE C3 缺位硬阻断)、P1-1(私有事件流 OrderUpdated/OrderFilled/PositionUpdated)、P1-2(Fill 实体生命周期)、P1-3(expired→EXPIRED 仅改 dto.py)；G1-1 与 reconciliation 保持 P2。
 - `docs/adr/` 架构决策记录（ADR-001~006）。
 - `CHANGELOG.md` 建立。
 - **M5 Contract Refinement（2026-07-24）**：新增验收条款 **AC10-ADD**——`MarketDataPort.stream_candles()` 必须保持 `AsyncIterator[Candle]`；`confirm=0` 由 `dto.okx_candle_to_domain()` 返回 `None`，须在 `OKXMarketDataAdapter` / `OKXWebSocketClient` 内过滤，**禁止 `None`（`Candle | None` / `AsyncIterator[Candle | None]`）跨越端口边界**进入 use-case / domain（C9 + Issue 02）。属证据驱动重构（ADR-012），用户终审要求，锁定 Step 4 实现纪律。

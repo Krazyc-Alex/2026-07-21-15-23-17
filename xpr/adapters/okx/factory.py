@@ -25,6 +25,7 @@ from dataclasses import dataclass
 import aiohttp
 
 from xpr.adapters.okx.market_data import OKXMarketDataAdapter
+from xpr.adapters.okx.private_ws import OKXPrivateWebSocketClient
 from xpr.adapters.okx.rate_limiter import TokenBucketRateLimiter
 from xpr.adapters.okx.rest_client import OKXRestClient
 from xpr.adapters.okx.signer import OKXSigner
@@ -55,6 +56,7 @@ class OKXAdapters:
     market: MarketDataPort
     account: AccountPort
     ws: OKXWebSocketClient
+    private_ws: OKXPrivateWebSocketClient
     session: aiohttp.ClientSession
 
 
@@ -122,6 +124,20 @@ def build_okx_adapters(
         session,
         instrument_id=instrument_id,
     )
+    private_ws = OKXPrivateWebSocketClient(
+        okx_config,
+        signer,
+        rate_limiter,
+        session,
+        instrument_id=instrument_id,
+    )
     market = OKXMarketDataAdapter(rest, ws)
 
-    return OKXAdapters(order=rest, market=market, account=rest, ws=ws, session=session)
+    return OKXAdapters(
+        order=rest,
+        market=market,
+        account=rest,
+        ws=ws,
+        private_ws=private_ws,
+        session=session,
+    )

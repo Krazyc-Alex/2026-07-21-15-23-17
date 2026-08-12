@@ -25,6 +25,7 @@ from xpr.adapters.okx.dto import (
     okx_position_to_domain,
     okx_state_to_status,
     okx_tick_to_domain,
+    okx_ws_fill_to_domain,
 )
 from xpr.adapters.okx.errors import OKXInvalidResponseError
 from xpr.domain.market.candle import CandleInterval
@@ -38,9 +39,12 @@ from xpr.domain.order.value_objects import (
 from xpr.domain.shared.position_side import PositionSide
 from xpr.domain.shared.types import (
     ClientOrderId,
+    ExchangeOrderId,
     Price,
     Quantity,
     Symbol,
+    Timestamp,
+    TradeId,
 )
 
 
@@ -115,6 +119,7 @@ class TestOkxStateToStatus:
             ("canceled", OrderStatus.CANCELLED),
             ("mmp_canceled", OrderStatus.CANCELLED),
             ("rejected", OrderStatus.REJECTED),
+            ("expired", OrderStatus.EXPIRED),
         ],
     )
     def test_known_states(self, state: str, expected: OrderStatus) -> None:
@@ -123,6 +128,54 @@ class TestOkxStateToStatus:
     def test_unknown_state_raises(self) -> None:
         with pytest.raises(OKXInvalidResponseError):
             okx_state_to_status("bogus")
+
+
+@pytest.mark.unit
+class TestOkxWsFillToDomain:
+    """OKX ``fills`` 私有频道推送 → Fill（M12.3.2-A / ADR-023）。"""
+
+    def _okx_fill(self) -> dict[str, str]:
+        return {
+            "tradeId": "t-1001",
+            "ordId": "ord-555",
+            "instId": "XRP-USDT-SWAP",
+            "side": "buy",
+            "fillPx": "0.5120",
+            "fillSz": "5",
+            "fee": "-0.00256",
+            "feeCcy": "USDT",
+            "ts": "1700000001000",
+        }
+
+    def test_full_mapping(self) -> None:
+        fill = okx_ws_fill_to_domain(self._okx_fill())
+        assert fill.trade_id == TradeId("t-1001")
+        assert fill.order_id == ExchangeOrderId("ord-555")
+        assert fill.symbol == Symbol("XRP-USDT-SWAP")
+        assert fill.side is OrderSide.BUY
+        assert fill.price == Price(Decimal("0.5120"))
+        assert fill.quantity == Quantity(Decimal("5"))
+        assert fill.fee == Decimal("-0.00256")
+        assert fill.fee_currency == "USDT"
+        assert fill.timestamp == Timestamp(1700000001000)
+
+    def test_sell_mapping(self) -> None:
+        data = self._okx_fill()
+        data["side"] = "sell"
+        fill = okx_ws_fill_to_domain(data)
+        assert fill.side is OrderSide.SELL
+
+    def test_missing_required_field_raises(self) -> None:
+        data = self._okx_fill()
+        del data["ordId"]
+        with pytest.raises(OKXInvalidResponseError):
+            okx_ws_fill_to_domain(data)
+
+    def test_unknown_side_raises(self) -> None:
+        data = self._okx_fill()
+        data["side"] = "lateral"
+        with pytest.raises(OKXInvalidResponseError):
+            okx_ws_fill_to_domain(data)
 
 
 @pytest.mark.unit

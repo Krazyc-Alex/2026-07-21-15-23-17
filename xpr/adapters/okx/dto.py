@@ -33,7 +33,7 @@ from xpr.domain.market.candle import Candle, CandleInterval
 from xpr.domain.market.exceptions import InvalidCandleError, InvalidIntervalError
 from xpr.domain.market.orderbook import OrderBook, OrderBookLevel
 from xpr.domain.market.tick import Tick
-from xpr.domain.order.entities import Order
+from xpr.domain.order.entities import Fill, Order
 from xpr.domain.order.value_objects import (
     OrderRequest,
     OrderSide,
@@ -49,6 +49,7 @@ from xpr.domain.shared.types import (
     Quantity,
     Symbol,
     Timestamp,
+    TradeId,
 )
 from xpr.infrastructure.logging import get_logger
 
@@ -172,6 +173,7 @@ _ORDER_STATE_MAP: dict[str, OrderStatus] = {
     "canceled": OrderStatus.CANCELLED,
     "mmp_canceled": OrderStatus.CANCELLED,
     "rejected": OrderStatus.REJECTED,
+    "expired": OrderStatus.EXPIRED,
 }
 
 
@@ -248,6 +250,53 @@ def okx_order_to_domain(data: dict[str, str]) -> Order:
         reduce_only=reduce_only,
         created_at=ts,
         updated_at=ts,
+    )
+
+
+def okx_ws_fill_to_domain(fill: dict[str, str]) -> Fill:
+    """OKX ``fills`` 私有频道推送 → 领域 ``Fill``（M12.3.2-A / ADR-023）。
+
+    OKX 成交推送字段（节选）：``tradeId`` / ``ordId`` / ``instId`` / ``side`` /
+    ``fillPx`` / ``fillSz`` / ``fee`` / ``feeCcy`` / ``ts``。
+
+    Args:
+        fill: OKX 成交推送对象（字段均为字符串）。
+
+    Returns:
+        成交记录值对象（不可变）。
+
+    Raises:
+        OKXInvalidResponseError: 缺必填字段、非法数字或未知方向（C7）。
+
+    Notes:
+        D-01：``Fill`` 不含 ``client_order_id``，关联经 ``order_id``（``ExchangeOrderId``）
+        在适配器 / 应用层完成，本函数不消费 ``clOrdId``。
+    """
+    trade_id = TradeId(_require_str(fill, "tradeId"))
+    order_id = ExchangeOrderId(_require_str(fill, "ordId"))
+    symbol = Symbol(_require_str(fill, "instId"))
+
+    side_raw = _require_str(fill, "side")
+    if side_raw not in _ORDER_SIDE_MAP:
+        raise OKXInvalidResponseError(f"未定义的 OKX 成交方向：{side_raw!r}")
+    side = _ORDER_SIDE_MAP[side_raw]
+
+    price = Price(_parse_decimal(fill.get("fillPx"), field="fillPx"))
+    quantity = Quantity(_parse_decimal(fill.get("fillSz"), field="fillSz"))
+    fee = _parse_decimal(fill.get("fee"), field="fee")
+    fee_currency = _require_str(fill, "feeCcy")
+    timestamp = _parse_timestamp(fill.get("ts"))
+
+    return Fill(
+        trade_id=trade_id,
+        order_id=order_id,
+        symbol=symbol,
+        side=side,
+        price=price,
+        quantity=quantity,
+        fee=fee,
+        fee_currency=fee_currency,
+        timestamp=timestamp,
     )
 
 

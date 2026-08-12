@@ -20,6 +20,7 @@ from xpr.adapters.database.engine import create_engine, dispose_engine
 from xpr.adapters.database.session import create_session_factory
 from xpr.adapters.notification.logging_notification import LoggingNotificationAdapter
 from xpr.adapters.okx.factory import build_okx_adapters
+from xpr.adapters.okx.private_ws import OKXPrivateWebSocketClient
 from xpr.adapters.okx.ws_client import OKXWebSocketClient, WSConnectionState
 from xpr.adapters.persistence.in_memory_event_store import InMemoryEventStoreAdapter
 from xpr.adapters.persistence.in_memory_repository import InMemoryRepositoryAdapter
@@ -190,6 +191,7 @@ class ApplicationBootstrap:
 
         # M5：OKX 适配器句柄（configure 中构建，shutdown 中统一释放，C9）
         self._okx_ws: OKXWebSocketClient | None = None
+        self._okx_private_ws: OKXPrivateWebSocketClient | None = None
         self._okx_session: aiohttp.ClientSession | None = None
 
         # 依据 TDS-190~193：初始化日志系统
@@ -292,6 +294,7 @@ class ApplicationBootstrap:
 
         adapters = build_okx_adapters(okx_config, secrets, self._mode)
         self._okx_ws = adapters.ws
+        self._okx_private_ws = adapters.private_ws
         self._okx_session = adapters.session
         self._container.register(OrderPort, adapters.order)
         self._container.register(MarketDataPort, adapters.market)
@@ -358,6 +361,16 @@ class ApplicationBootstrap:
             except RuntimeError as exc:
                 _logger.warning("okx ws 断开失败（可能跨事件循环）", error=str(exc))
             self._okx_ws = None
+        # M12.3.2-A（ADR-023）：私有执行事件 WS 句柄同样由入口层统一关闭（C9）。
+        if (
+            self._okx_private_ws is not None
+            and self._okx_private_ws.state is not WSConnectionState.DISCONNECTED
+        ):
+            try:
+                await self._okx_private_ws.disconnect()
+            except RuntimeError as exc:
+                _logger.warning("okx private ws 断开失败（可能跨事件循环）", error=str(exc))
+            self._okx_private_ws = None
         if self._okx_session is not None:
             try:
                 await self._okx_session.close()

@@ -14,7 +14,7 @@ from decimal import Decimal
 from uuid import uuid4
 
 from xpr.domain.fund_safety.safety_context import FundSafetyContext
-from xpr.domain.order.entities import Order
+from xpr.domain.order.entities import Fill, Order
 from xpr.domain.order.exceptions import InvalidOrderRequestError
 from xpr.domain.order.value_objects import OrderRequest
 from xpr.domain.risk.events import EmergencyStopTriggered
@@ -31,6 +31,7 @@ from xpr.ports.risk_port import RiskPort
 from xpr.use_cases.trading.config import TradingEngineConfig
 from xpr.use_cases.trading.events import (
     EngineStopped,
+    FillReceived,
     OrderIntentCreated,
     OrderPlaced,
     OrderRejected,
@@ -40,7 +41,10 @@ from xpr.use_cases.trading.events import (
     SignalReceived,
 )
 from xpr.use_cases.trading.order_intent import OrderIntent
-from xpr.use_cases.trading.position_tracker import PositionTracker
+from xpr.use_cases.trading.position_tracker import (
+    PositionTracker,
+    PositionTransitionKind,
+)
 from xpr.use_cases.trading.risk_gate import (
     CIRCUIT_BREAKER_CHECK_ID,
     RiskEvaluationContext,
@@ -257,18 +261,46 @@ class TradingEngine:
                 size=str(order.size),
             )
         )
-        if intent.reduce_only:
-            self._position_tracker.on_fill_confirmed(intent.symbol, reduce_only=True)
-            await self._emit_event(PositionClosed(symbol=intent.symbol, size=str(intent.size)))
-        else:
-            self._position_tracker.on_fill_confirmed(intent.symbol, reduce_only=False)
-            side_label = "long" if intent.side.is_buy else "short"
-            await self._emit_event(
-                PositionOpened(symbol=intent.symbol, side=side_label, size=str(intent.size))
-            )
+        # B-INVARIANT-04/05（M12.3.2-B / ADR-023 Decision 5）：Order accepted ≠ Order filled。
+        # 不再在 place_order 成功时乐观触发 on_fill_confirmed / PositionOpened / PositionClosed；
+        # 真实成交确认改由私有 WS fills → 入口层 create_task → _process_fill → FillReceived
+        # → PositionTracker.update_from_fill 驱动（见下方 _process_fill）。
         await self._notifier.send_trade_notification(
             intent.symbol, action, f"size={intent.size} leverage={intent.leverage}"
         )
+
+    async def _process_fill(self, fill: Fill, reduce_only: bool) -> None:
+        """B 阶段真实成交确认入口（M12.3.2-B / ADR-023 Decision 5）。
+
+        每个 OKX confirmed fill 经私有 WS → adapter → 入口层同步回调 → ``create_task``
+        转入异步后到达此处，构成 B 阶段**唯一应用层成交事实管道**（B-INVARIANT-02/05）：
+
+        1. 构造并 emit 应用层 ``FillReceived``（B-INVARIANT-03：携带 reduce_only，
+           不修改 domain ``Fill``，D-01 / B-INVARIANT-01）；
+        2. 由 ``PositionTracker.update_from_fill`` 推进生命周期投影，返回三态 transition；
+        3. 仅当发生真实生命周期跃迁时 emit ``PositionOpened`` / ``PositionClosed``
+           （B-INVARIANT-07：非每笔 partial fill 镜像）。
+
+        Args:
+            fill: 经 ``okx_ws_fill_to_domain`` 构造的成交（domain 值对象，不修改）。
+            reduce_only: 来自 OKX raw fill 的 ``reduceOnly``（B-INVARIANT-03）。
+        """
+        await self._emit_event(FillReceived(fill=fill, reduce_only=reduce_only))
+        transition = self._position_tracker.update_from_fill(
+            fill, reduce_only=reduce_only
+        )
+        if transition.kind is PositionTransitionKind.OPENED:
+            await self._emit_event(
+                PositionOpened(
+                    symbol=fill.symbol,
+                    side="long" if fill.side.is_buy else "short",
+                    size=str(fill.quantity),
+                )
+            )
+        elif transition.kind is PositionTransitionKind.CLOSED:
+            await self._emit_event(
+                PositionClosed(symbol=fill.symbol, size=str(fill.quantity))
+            )
 
     # --- 内部辅助 ---
 

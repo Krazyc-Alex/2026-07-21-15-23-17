@@ -10,8 +10,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from xpr.domain.order.entities import Fill
 from xpr.domain.shared.events import DomainEvent
-from xpr.domain.shared.types import ClientOrderId, Symbol
+from xpr.domain.shared.types import (
+    ClientOrderId,
+    Symbol,
+)
 
 __all__ = [
     "SignalReceived",
@@ -19,6 +23,7 @@ __all__ = [
     "RiskGateRejected",
     "OrderPlaced",
     "OrderRejected",
+    "FillReceived",
     "PositionOpened",
     "PositionClosed",
     "EngineStopped",
@@ -70,6 +75,26 @@ class OrderRejected(DomainEvent):
     client_order_id: ClientOrderId = ClientOrderId("")
     symbol: Symbol = Symbol("")
     reason: str = ""
+
+
+@dataclass(frozen=True)
+class FillReceived(DomainEvent):
+    """成交已接收（M12.3.2-B / ADR-023 D-02 定稿）。
+
+    B 阶段**唯一的应用层成交事实入口**（B-INVARIANT-02）。每个 OKX confirmed
+    fill 经私有 WS → ``FillReceived``，由 ``TradingEngine._process_fill`` 构造并经
+    事件存储落地，再驱动 ``PositionTracker.update_from_fill``。
+
+    ``reduce_only`` 来自 OKX raw fill 的 ``reduceOnly``，在 adapter→application 边界
+    不得丢失（B-INVARIANT-03）；``Fill`` 为既有领域值对象（禁止为 B 增加字段，
+    B-INVARIANT-01 / D-01）。
+
+    注意：这是外部执行事实进入交易应用层的事件，**不是** domain Order Aggregate 状态
+    变化事件，故为 application event 而非 domain event（D-02）。
+    """
+
+    fill: Fill
+    reduce_only: bool = False
 
 
 @dataclass(frozen=True)

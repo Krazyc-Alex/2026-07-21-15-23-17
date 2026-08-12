@@ -205,8 +205,13 @@ async def test_on_signal_full_open_happy_path() -> None:
     h.order.place_order.assert_awaited_once()
     h.repository.save.assert_awaited_once()
     h.notifier.send_trade_notification.assert_awaited_once()
-    assert h.position_tracker.get_state(SYMBOL) == PositionLifecycle.OPEN
-    assert h.event_store.append_event.await_count == 4  # SignalReceived+Intent+Placed+Opened
+    # B-INVARIANT-04/05：place_order 成功不再乐观触发 PositionOpened/PositionClosed，
+    # 真实成交确认须改由私有 WS fills → _process_fill → FillReceived 驱动。
+    emitted = [type(c.args[0]).__name__ for c in h.event_store.append_event.call_args_list]
+    assert emitted == ["SignalReceived", "OrderIntentCreated", "OrderPlaced"]
+    assert "PositionOpened" not in emitted
+    assert "PositionClosed" not in emitted
+    assert "FillReceived" not in emitted
 
 
 async def test_on_signal_with_existing_position_builds_context() -> None:
@@ -287,9 +292,10 @@ async def test_on_signal_place_order_exception() -> None:
 # --- 平仓 / 校验错误（monkeypatch）---
 
 
-async def test_on_signal_reduce_only_emits_position_closed(
+async def test_on_signal_reduce_only_places_order_no_fill_confirmation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """B-6：reduce_only 订单提交后不得乐观触发 PositionClosed（须等真实 fill）。"""
     h = build_harness()
     monkeypatch.setattr(OrderIntent, "from_signal", _fake_from_signal_reduce_only)
     h.order.place_order.return_value = Success(make_order())
@@ -297,8 +303,13 @@ async def test_on_signal_reduce_only_emits_position_closed(
     await h.engine.on_signal(make_signal())
 
     h.order.place_order.assert_awaited_once()
+    # 后续 reconcile（get_position=None）置 FLAT；重点验证未乐观 emit 生命周期事件。
     assert h.position_tracker.get_state(SYMBOL) == PositionLifecycle.FLAT
     h.notifier.send_trade_notification.assert_awaited_once()
+    emitted = [type(c.args[0]).__name__ for c in h.event_store.append_event.call_args_list]
+    assert "OrderPlaced" in emitted
+    assert "PositionClosed" not in emitted
+    assert "PositionOpened" not in emitted
 
 
 async def test_on_signal_short_open_labels_short(
@@ -312,15 +323,20 @@ async def test_on_signal_short_open_labels_short(
     h.order.place_order.assert_awaited_once()
 
 
-async def test_on_signal_short_reduce_emits_position_closed(
+async def test_on_signal_short_reduce_places_order_no_fill_confirmation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """B-6：short reduce_only 订单提交后不得乐观触发 PositionClosed。"""
     h = build_harness()
     monkeypatch.setattr(OrderIntent, "from_signal", _fake_from_signal_short_reduce)
     h.order.place_order.return_value = Success(make_order())
     await h.engine.start()
     await h.engine.on_signal(make_signal())
     assert h.position_tracker.get_state(SYMBOL) == PositionLifecycle.FLAT
+    emitted = [type(c.args[0]).__name__ for c in h.event_store.append_event.call_args_list]
+    assert "OrderPlaced" in emitted
+    assert "PositionClosed" not in emitted
+    assert "PositionOpened" not in emitted
 
 
 async def test_on_signal_validation_error_unregisters_order(

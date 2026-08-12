@@ -7,12 +7,19 @@ PositionTracker 维护 per-symbol 持仓生命周期，消费既有 Position 实
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from enum import Enum
 
 from xpr.domain.account.position import Position
+from xpr.domain.order.entities import Fill
 from xpr.domain.shared.types import Symbol
 
-__all__ = ["PositionLifecycle", "PositionTracker"]
+__all__ = [
+    "PositionLifecycle",
+    "PositionTransitionKind",
+    "PositionTransition",
+    "PositionTracker",
+]
 
 
 class PositionLifecycle(Enum):
@@ -26,6 +33,29 @@ class PositionLifecycle(Enum):
     OPEN = "open"
     MANAGING = "managing"
     CLOSING = "closing"
+
+
+class PositionTransitionKind(Enum):
+    """``update_from_fill`` 返回的持仓生命周期跃迁三态（B-INVARIANT-07）。
+
+    不得退化为裸 ``bool`` —— ``opened`` / ``closed`` 语义必须可区分，
+    否则 ``TradingEngine`` 无法判断该 emit ``PositionOpened`` 还是 ``PositionClosed``。
+    """
+
+    OPENED = "opened"
+    CLOSED = "closed"
+    NONE = "none"
+
+
+@dataclass(frozen=True)
+class PositionTransition:
+    """一次成交确认引发的持仓生命周期跃迁结果（B-INVARIANT-07）。
+
+    ``kind`` 决定引擎是否 emit 生命周期事件：``opened`` → ``PositionOpened``，
+    ``closed`` → ``PositionClosed``，``none`` → 不 emit（逐笔 partial fill 不重复）。
+    """
+
+    kind: PositionTransitionKind
 
 
 class PositionTracker:
@@ -59,6 +89,41 @@ class PositionTracker:
         self._lifecycle[symbol] = (
             PositionLifecycle.FLAT if reduce_only else PositionLifecycle.OPEN
         )
+
+    def update_from_fill(self, fill: Fill, *, reduce_only: bool) -> PositionTransition:
+        """B 阶段真实成交确认入口（M12.3.2-B / ADR-023 Decision 5）。
+
+        每个 OKX confirmed fill 经私有 WS → adapter → 应用层 ``FillReceived`` → 此处，
+        推进持仓生命周期投影，并以三态 ``PositionTransition`` 返回本次跃迁结果，供
+        ``TradingEngine`` 决定是否 emit ``PositionOpened`` / ``PositionClosed``
+        （B-INVARIANT-07：生命周期事件而非每笔 fill 镜像）。
+
+        委派 ``on_fill_confirmed`` 完成状态跃迁（保持兼容 seam，B-6），仅额外捕获
+        before/after 以区分 ``opened`` / ``closed`` / ``none``：
+
+        - 非 reduce_only fill 使 ``opening/flat -> open`` ⇒ ``OPENED``
+        - reduce_only fill 使 ``closing/open -> flat``   ⇒ ``CLOSED``
+        - 已处 ``open`` 的后续 partial fill（状态未变） ⇒ ``NONE``
+
+        Args:
+            fill: 经 ``okx_ws_fill_to_domain`` 构造的成交（不修改 domain ``Fill``，
+                B-INVARIANT-01 / D-01）。
+            reduce_only: 来自 OKX raw fill 的 ``reduceOnly``（B-INVARIANT-03），
+                决定该 fill 为开仓还是平仓确认。
+
+        Returns:
+            ``PositionTransition``，其 ``kind`` 为 ``OPENED`` / ``CLOSED`` / ``NONE``。
+        """
+        symbol = fill.symbol
+        before = self.get_state(symbol)
+        self.on_fill_confirmed(symbol, reduce_only=reduce_only)
+        after = self.get_state(symbol)
+        if before != after:
+            if after is PositionLifecycle.OPEN:
+                return PositionTransition(PositionTransitionKind.OPENED)
+            if after is PositionLifecycle.FLAT:
+                return PositionTransition(PositionTransitionKind.CLOSED)
+        return PositionTransition(PositionTransitionKind.NONE)
 
     def reconcile_position(self, symbol: Symbol, position: Position | None) -> None:
         """依据 AccountPort 单标的快照校正投影（C2：真相源为 AccountPort）。"""

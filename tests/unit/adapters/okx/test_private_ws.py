@@ -58,6 +58,18 @@ _SAMPLE_FILL: dict[str, str] = {
     "feeCcy": "USDT",
     "ts": "1700000001000",
 }
+_SAMPLE_FILL_REDUCE: dict[str, str] = {
+    "tradeId": "t-1002",
+    "ordId": "ord-556",
+    "instId": "XRP-USDT-SWAP",
+    "side": "sell",
+    "fillPx": "0.5180",
+    "fillSz": "5",
+    "fee": "-0.00258",
+    "feeCcy": "USDT",
+    "ts": "1700000002000",
+    "reduceOnly": "true",
+}
 _SAMPLE_POSITION: dict[str, str] = {
     "instId": "XRP-USDT-SWAP",
     "pos": "10",
@@ -270,19 +282,37 @@ class TestPrivateWsDispatch:
 
     async def test_fills_dispatch_to_on_fill(self, server_and_client) -> None:
         _server, client, behavior = server_and_client
-        store: list[Fill] = []
-        client._on_fill = lambda f: store.append(f)  # type: ignore[attr-defined]
+        # B 阶段 on_fill 签名为 (Fill, reduce_only)，必须传入二元组。
+        store: list[tuple[Fill, bool]] = []
+        client._on_fill = lambda f, ro: store.append((f, ro))  # type: ignore[attr-defined]
         behavior["push_sample"] = {"fills": _SAMPLE_BY_CHANNEL["fills"]}
         await client.connect()
         await client.subscribe("fills")
         assert await _wait_until(lambda: len(store) >= 1)
         assert len(store) == 1
-        assert isinstance(store[0], Fill)
-        assert store[0].trade_id == TradeId("t-1001")
-        assert store[0].order_id == ExchangeOrderId("ord-555")
-        assert store[0].side is OrderSide.BUY
+        fill, reduce_only = store[0]
+        assert isinstance(fill, Fill)
+        assert store[0][1] is False  # _SAMPLE_FILL 无 reduceOnly 字段
+        assert fill.trade_id == TradeId("t-1001")
+        assert fill.order_id == ExchangeOrderId("ord-555")
+        assert fill.side is OrderSide.BUY
         # 与 dto 单测路径一致：同一 okx_ws_fill_to_domain
-        assert store[0] == okx_ws_fill_to_domain(_SAMPLE_FILL)
+        assert fill == okx_ws_fill_to_domain(_SAMPLE_FILL)
+
+    async def test_fills_dispatch_preserves_reduce_only(self, server_and_client) -> None:
+        """B-INVARIANT-03：OKX raw fill 的 reduceOnly 不得经 adapter 边界丢失。"""
+        _server, client, behavior = server_and_client
+        store: list[tuple[Fill, bool]] = []
+        client._on_fill = lambda f, ro: store.append((f, ro))  # type: ignore[attr-defined]
+        behavior["push_sample"] = {"fills": [_SAMPLE_FILL_REDUCE]}
+        await client.connect()
+        await client.subscribe("fills")
+        assert await _wait_until(lambda: len(store) >= 1)
+        assert len(store) == 1
+        fill, reduce_only = store[0]
+        assert isinstance(fill, Fill)
+        assert reduce_only is True  # reduceOnly: "true" 已解析透传
+        assert fill.side is OrderSide.SELL
 
     async def test_positions_dispatch_to_on_position_update(self, server_and_client) -> None:
         _server, client, behavior = server_and_client
@@ -313,7 +343,7 @@ class TestPrivateWsContractIsolation:
         fills: list[Fill] = []
         positions: list[Position] = []
         client._on_order_update = lambda o: orders.append(o)  # type: ignore[attr-defined]
-        client._on_fill = lambda f: fills.append(f)  # type: ignore[attr-defined]
+        client._on_fill = lambda f, ro: fills.append(f)  # type: ignore[attr-defined]
         client._on_position_update = lambda p: positions.append(p)  # type: ignore[attr-defined]
         # 仅订阅 fills，验证只触发 on_fill，orders/positions 回调不动。
         behavior["push_sample"] = {"fills": _SAMPLE_BY_CHANNEL["fills"]}
@@ -323,3 +353,16 @@ class TestPrivateWsContractIsolation:
         assert len(fills) == 1
         assert len(orders) == 0
         assert len(positions) == 0
+
+    async def test_set_fill_handler_injects_single_handler(self, server_and_client) -> None:
+        """B-3 / B-INVARIANT-08：单一 fill handler 注入，且不反向引用 engine。"""
+        _server, client, behavior = server_and_client
+        store: list[tuple[Fill, bool]] = []
+        client.set_fill_handler(lambda f, ro: store.append((f, ro)))
+        assert not hasattr(client, "engine")  # 不得直接持有 TradingEngine（边界隔离）
+        behavior["push_sample"] = {"fills": _SAMPLE_BY_CHANNEL["fills"]}
+        await client.connect()
+        await client.subscribe("fills")
+        assert await _wait_until(lambda: len(store) >= 1)
+        assert len(store) == 1
+        assert isinstance(store[0][0], Fill)

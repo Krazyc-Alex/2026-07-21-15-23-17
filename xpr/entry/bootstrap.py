@@ -27,7 +27,7 @@ from xpr.adapters.persistence.in_memory_repository import InMemoryRepositoryAdap
 from xpr.adapters.redis.client import close_redis_client, create_redis_client
 from xpr.adapters.risk.in_memory_risk_adapter import InMemoryRiskAdapter
 from xpr.domain.fund_safety.safety_context import FundSafetyContext
-from xpr.domain.order.entities import Order
+from xpr.domain.order.entities import Fill, Order
 from xpr.domain.order.value_objects import MarginMode
 from xpr.domain.shared.environment import RuntimeMode
 from xpr.domain.shared.types import Symbol
@@ -322,6 +322,34 @@ class ApplicationBootstrap:
             position_tracker=position_tracker,
         )
         self._container.register(TradingEngine, engine)
+
+        # M12.3.2-B（ADR-023 Decision 5 / B-4 / B-INVARIANT-08）：私有执行事件 WS 接线。
+        # 必须在 connect() 之前注入 fill handler，避免启动窗口内收到 fill 但 handler 未安装
+        # 导致丢事件。private_ws 不直接引用 TradingEngine（B-INVARIANT-08）：经注入单一同步
+        # 回调 → 入口层包装为 asyncio 任务（B-2）→ engine._process_fill（async）。
+        private_ws = self._okx_private_ws
+        if private_ws is not None:
+
+            def _on_private_fill(fill: Fill, reduce_only: bool) -> None:
+                asyncio.create_task(engine._process_fill(fill, reduce_only))
+
+            private_ws.set_fill_handler(_on_private_fill)
+
+            # B-5：无凭证（如未配置 key 的 paper/dev）不连接私有 WS，仅记录 warning，
+            # 不得导致 PAPER 启动失败；连接/订阅失败同样不得阻断启动（韧性要求）。
+            if okx_config.has_credentials():
+                try:
+                    await private_ws.connect()
+                    await private_ws.subscribe_execution_events()
+                except Exception as exc:  # noqa: BLE001 - 私有 WS 连接失败不阻断启动
+                    _logger.warning(
+                        "私有执行事件 WS 连接/订阅失败，跳过（不阻断启动）",
+                        error=str(exc),
+                    )
+            else:
+                _logger.warning(
+                    "未配置 OKX 凭证，私有执行事件 WS 不连接（模拟盘/缺凭证场景）"
+                )
 
         # M9（9.6）：策略执行闭环组合根 —— 仅 PAPER/LIVE（BACKTEST 已在上方 return，ADR-016）。
         # 生命周期顺序：engine.start() 必须先于 runner.start()，因为 runner 消费行情后会

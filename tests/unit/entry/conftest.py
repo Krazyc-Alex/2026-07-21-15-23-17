@@ -186,5 +186,15 @@ def network_isolated_okx():
             "xpr.adapters.okx.rest_client.OKXRestClient.get_all_positions",
             new=AsyncMock(return_value=[]),
         ),
+        # M12.3.2-B（B-5）：隔离私有执行事件 WS 的网络连接/订阅，避免 bootstrap.start()
+        # 在 has_credentials() 为 True 的 paper 配置下真实联网；真实适配器仍被构造与注入。
+        patch(
+            "xpr.adapters.okx.private_ws.OKXPrivateWebSocketClient.connect",
+            new=AsyncMock(),
+        ),
+        patch(
+            "xpr.adapters.okx.private_ws.OKXPrivateWebSocketClient.subscribe_execution_events",
+            new=AsyncMock(),
+        ),
     ):
         yield

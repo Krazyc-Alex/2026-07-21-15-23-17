@@ -72,6 +72,19 @@ def _noop(*_args: object, **_kwargs: object) -> None:
     """
 
 
+def _parse_reduce_only(raw: object) -> bool:
+    """从 OKX raw fill 的 ``reduceOnly`` 字段解析布尔（B-INVARIANT-03）。
+
+    OKX 可能以字符串 ``"true"/"false"`` 或布尔直接返回；缺失/非法一律视为 ``False``，
+    绝不抛错（单条消息解析失败已在读循环层被抑制，见 ``_read_loop``）。
+    """
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, str):
+        return raw.strip().lower() == "true"
+    return False
+
+
 class OKXPrivateWebSocketClient:
     """OKX 私有执行事件 WS 客户端（ADR-023 Decision 1）。
 
@@ -97,7 +110,7 @@ class OKXPrivateWebSocketClient:
         reconnect_base: float = 1.0,
         connect_timeout: float = 10.0,
         on_order_update: Callable[[Order], None] = _noop,
-        on_fill: Callable[[Fill], None] = _noop,
+        on_fill: Callable[[Fill, bool], None] = _noop,
         on_position_update: Callable[[Position], None] = _noop,
     ) -> None:
         """初始化私有 WS 客户端。
@@ -114,7 +127,9 @@ class OKXPrivateWebSocketClient:
             reconnect_base: 重连指数退避基数（秒）。
             connect_timeout: 等待首连建立的超时（秒）。
             on_order_update: ``orders`` 频道回调（接收 ``Order``）。
-            on_fill: ``fills`` 频道回调（接收 ``Fill``）。
+            on_fill: ``fills`` 频道回调（接收 ``(Fill, reduce_only)``，B 阶段由
+                ``set_fill_handler`` 覆盖；``reduce_only`` 来自 OKX raw fill 的
+                ``reduceOnly``，B-INVARIANT-03）。
             on_position_update: ``positions`` 频道回调（接收 ``Position``）。
 
         Notes:
@@ -416,10 +431,10 @@ class OKXPrivateWebSocketClient:
         _log.debug("私有 WS 事件 %s code=%s", event, code)
 
     def _handle_data(self, payload: dict[str, Any]) -> None:
-        """分发私有频道数据到注入式回调（A 阶段不接入 PositionTracker）。
+        """分发私有频道数据到注入式回调（B 阶段 fills 携带 ``reduce_only``）。
 
         - ``orders``    → ``okx_order_to_domain``    → ``on_order_update``
-        - ``fills``     → ``okx_ws_fill_to_domain``  → ``on_fill``
+        - ``fills``     → ``okx_ws_fill_to_domain``  → ``on_fill(Fill, reduce_only)``
         - ``positions`` → ``okx_position_to_domain`` → ``on_position_update``
         """
         arg = payload.get("arg", {})
@@ -430,12 +445,27 @@ class OKXPrivateWebSocketClient:
                 self._on_order_update(okx_order_to_domain(row))
         elif channel == "fills":
             for row in rows:
-                self._on_fill(okx_ws_fill_to_domain(row))
+                fill = okx_ws_fill_to_domain(row)
+                # B-INVARIANT-03：reduceOnly 自原始 row 提取，不得丢弃（D-01 不消费 clOrdId）。
+                reduce_only = _parse_reduce_only(row.get("reduceOnly"))
+                self._on_fill(fill, reduce_only)
         elif channel == "positions":
             for row in rows:
                 self._on_position_update(okx_position_to_domain(row))
         else:
             _log.debug("私有 WS 未识别频道: %s", channel)
+
+    def set_fill_handler(self, cb: Callable[[Fill, bool], None]) -> None:
+        """注入填充处理器（M12.3.2-B / ADR-023 Decision 5，B-3 / B-INVARIANT-08）。
+
+        单一 fill handler + 生命周期：由应用/入口层注入，``private_ws`` 不直接引用
+        ``TradingEngine``（保持 adapter → application 单向）。须在 ``connect()`` 之前
+        注入，避免启动窗口内收到 fill 但 handler 未安装导致丢事件（B-4）。
+
+        Args:
+            cb: 接收 ``(Fill, reduce_only)`` 的同步回调。
+        """
+        self._on_fill = cb
 
     # ------------------------------------------------------------------ #
     # 发送 / 订阅原语

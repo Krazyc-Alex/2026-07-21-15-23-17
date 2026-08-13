@@ -467,6 +467,19 @@ class OKXPrivateWebSocketClient:
         """
         self._on_fill = cb
 
+    def set_position_handler(self, cb: Callable[[Position], None]) -> None:
+        """注入持仓快照处理器（M12.3.2-C / ADR-023 Decision 5/6，C-3 / C-INVARIANT-08）。
+
+        单一 position handler + 生命周期：由应用/入口层注入，``private_ws`` 不直接引用
+        ``TradingEngine``（保持 adapter → application 单向，C-INVARIANT-07）。须在
+        ``connect()`` 之前注入，避免启动窗口内收到 positions 快照但 handler 未安装
+        导致丢事件（C-4）。与 ``set_fill_handler`` 对称。
+
+        Args:
+            cb: 接收 ``Position`` 的同步回调。
+        """
+        self._on_position_update = cb
+
     # ------------------------------------------------------------------ #
     # 发送 / 订阅原语
     # ------------------------------------------------------------------ #

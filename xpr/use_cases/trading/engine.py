@@ -13,6 +13,7 @@ import logging
 from decimal import Decimal
 from uuid import uuid4
 
+from xpr.domain.account.position import Position
 from xpr.domain.fund_safety.safety_context import FundSafetyContext
 from xpr.domain.order.entities import Fill, Order
 from xpr.domain.order.exceptions import InvalidOrderRequestError
@@ -37,6 +38,7 @@ from xpr.use_cases.trading.events import (
     OrderRejected,
     PositionClosed,
     PositionOpened,
+    PositionUpdated,
     RiskGateRejected,
     SignalReceived,
 )
@@ -301,6 +303,26 @@ class TradingEngine:
             await self._emit_event(
                 PositionClosed(symbol=fill.symbol, size=str(fill.quantity))
             )
+
+    async def _process_position(self, position: Position) -> None:
+        """C 阶段持仓快照处理入口（M12.3.2-C / ADR-023 Decision 5）。
+
+        OKX ``positions`` 私有频道 → 入口层同步回调 → ``create_task`` 转入异步后
+        到达此处：
+
+        1. 构造并 emit 应用层 ``PositionUpdated``（快照事件，非生命周期事件）；
+        2. 由 ``PositionTracker.update_projection`` 仅更新投影，不触动 ``_lifecycle``。
+
+        **绝不**调用 ``update_from_fill`` / ``on_fill_confirmed``，**绝不** emit
+        ``PositionOpened`` / ``PositionClosed``（C-5 / C-INVARIANT-05 / C-R3）。
+        持仓生命周期继续由 B 的 fill 流唯一驱动。
+
+        Args:
+            position: 经 ``okx_position_to_domain`` 构造的持仓快照（domain 实体，
+                只读，不修改，C-INVARIANT-01）。
+        """
+        await self._emit_event(PositionUpdated(position=position))
+        self._position_tracker.update_projection(position.symbol, position)
 
     # --- 内部辅助 ---
 

@@ -78,6 +78,24 @@ class PositionTracker:
         """查询某交易对的最新持仓投影（只读，来自 AccountPort 快照）。"""
         return self._projections.get(symbol)
 
+    def update_projection(
+        self,
+        symbol: Symbol,
+        position: Position | None,
+    ) -> None:
+        """C 阶段投影写入入口（M12.3.2-C / ADR-023 Decision 5，C-2 方案 A）。
+
+        OKX ``positions`` 私有频道快照经此**仅**更新 ``_projections``，
+        **绝不**改写 ``_lifecycle``（C-INVARIANT-03/04 / C-R2）。WS ``flat`` 快照
+        不会把 B 阶段 ``OPENING`` 生命周期误重置成 ``FLAT``——生命周期权威完全
+        留给 B 由 fill 驱动的 ``update_from_fill``。
+
+        Args:
+            symbol: 交易对。
+            position: 最新持仓投影（``None`` 表示当前无持仓快照）。
+        """
+        self._projections[symbol] = position
+
     def on_order_placed(self, symbol: Symbol, *, reduce_only: bool) -> None:
         """订单提交成功后调用：状态跃迁 flat/open -> opening/closing。"""
         self._lifecycle[symbol] = (

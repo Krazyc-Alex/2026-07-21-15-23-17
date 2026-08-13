@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from xpr.domain.account.position import Position
 from xpr.domain.order.entities import Fill
 from xpr.domain.shared.events import DomainEvent
 from xpr.domain.shared.types import (
@@ -26,6 +27,7 @@ __all__ = [
     "FillReceived",
     "PositionOpened",
     "PositionClosed",
+    "PositionUpdated",
     "EngineStopped",
 ]
 
@@ -112,6 +114,24 @@ class PositionClosed(DomainEvent):
 
     symbol: Symbol = Symbol("")
     size: str = ""
+
+
+@dataclass(frozen=True)
+class PositionUpdated(DomainEvent):
+    """持仓快照已接收（M12.3.2-C / ADR-023 Decision 5）。
+
+    这是 OKX ``positions`` 私有频道推送的**快照事件**（snapshot），不是持仓
+    生命周期事件（lifecycle event）。它仅把交易所当前持仓投影传入应用层，
+    由 ``TradingEngine._process_position`` 驱动 ``PositionTracker.update_projection``，
+    **绝不**触发 ``PositionOpened`` / ``PositionClosed``（C-INVARIANT-05 / C-R3）。
+
+    注意：这是外部执行事实的"当前状态快照"进入交易应用层的事件，
+    非 domain Position Aggregate 状态变化事件，故为 application event 而非
+    domain event（ADR-017）。
+    """
+
+    position: Position      # domain Position：symbol/side/size/entry_price/margin/...
+                            #   position.timestamp 已承载快照发生时间
 
 
 @dataclass(frozen=True)

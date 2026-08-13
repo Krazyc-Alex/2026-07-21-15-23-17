@@ -26,6 +26,7 @@ from xpr.adapters.persistence.in_memory_event_store import InMemoryEventStoreAda
 from xpr.adapters.persistence.in_memory_repository import InMemoryRepositoryAdapter
 from xpr.adapters.redis.client import close_redis_client, create_redis_client
 from xpr.adapters.risk.in_memory_risk_adapter import InMemoryRiskAdapter
+from xpr.domain.account.position import Position
 from xpr.domain.fund_safety.safety_context import FundSafetyContext
 from xpr.domain.order.entities import Fill, Order
 from xpr.domain.order.value_objects import MarginMode
@@ -333,7 +334,11 @@ class ApplicationBootstrap:
             def _on_private_fill(fill: Fill, reduce_only: bool) -> None:
                 asyncio.create_task(engine._process_fill(fill, reduce_only))
 
+            def _on_private_position(position: Position) -> None:
+                asyncio.create_task(engine._process_position(position))
+
             private_ws.set_fill_handler(_on_private_fill)
+            private_ws.set_position_handler(_on_private_position)
 
             # B-5：无凭证（如未配置 key 的 paper/dev）不连接私有 WS，仅记录 warning，
             # 不得导致 PAPER 启动失败；连接/订阅失败同样不得阻断启动（韧性要求）。

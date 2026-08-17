@@ -114,3 +114,38 @@ the **PAPER READY / NOT READY** decision.
   real DB (harness uses only in-memory adapters). Self-contained for
   `XPR_PAPER_VALIDATION=1` + `.env`.
 - This evidence document.
+
+## 8. Reproduction on the physical host (2026-08-17, second run)
+
+The user executed the **identical harness on their physical Windows machine**
+(PowerShell, system Python `D:\python\python.exe` 3.14.6, project root
+`C:\Users\13340\WorkBuddy\2026-07-21-15-23-17`). Result: **same failure** —
+private WS `wss://ws.okx.com:8443/ws/v5/private?brokerId=okxpaper` failed all 4
+reconnects → `OKXNetworkError: 私有 WS 连接建立失败` (AC-3), 10.45s. Config,
+PAPER gate, adapters, `engine.start()` all passed; **no 401/auth error** (TLS
+never established, credentials never transmitted).
+
+**This is decisive: the blocker is NOT sandbox-specific** — it reproduces on the
+user's own hardware/network. The constraint is therefore a **network / geo
+reachability** problem (OKX is GFW-blocked from the user's region), not a
+sandbox egress quirk.
+
+### Remediation path (network, not code)
+- The sandbox exposed `HTTPS_PROXY=http://127.0.0.1:7890/`
+  (`WORKBUDDY_PROXY_SOURCE=system`) — i.e. the **host's own VPN/proxy client**.
+  The sandbox cannot reach the host's `127.0.0.1:7890` (network-namespace
+  isolation), which is why it 403'd/reset. On the **host itself**, that same
+  proxy is the route to OKX.
+- Fix: on the physical machine, ensure the VPN/proxy is **running** and that the
+  pytest process routes through it — set `$env:HTTPS_PROXY` / `$env:HTTP_PROXY`
+  to the VPN local proxy (e.g. `http://127.0.0.1:7890`) before running pytest.
+  aiohttp honors `HTTPS_PROXY` by default; if the proxy tunnels OKX, the WS will
+  connect and the closed loop can complete.
+- If the host still cannot reach OKX even via proxy, run the harness from a
+  network that has OKX egress (overseas VPS / reachable CI runner).
+
+### Verdict unchanged
+Still **ENV ISSUE**, **no CODE DEFECT**, **M12.4.4 not triggered**, **PAPER READY
+= INCONCLUSIVE**. No trading-logic or predictive-fix changes are warranted. The
+harness is correct up to the network boundary; finalizing M12.4.3 requires only
+network reachability to OKX.

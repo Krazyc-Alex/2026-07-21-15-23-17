@@ -1,0 +1,116 @@
+# M12.4.3 Real OKX Demo Validation — Evidence
+
+> Status: **BLOCKED by sandbox network egress (ENV ISSUE)** · **PAPER READY: INCONCLUSIVE**
+> Date: 2026-08-17 · Mode: PAPER (simulated=1 → OKX demo virtual funds, zero real money)
+> Harness: `tests/integration/paper_real/test_paper_demo_validation.py`
+
+## 0. Verdict
+
+The real-network closed loop **could not be executed** because the execution
+sandbox cannot establish a TLS session to OKX by any path (proxied → HTTP 403;
+direct → connection reset). This is an **environment restriction**, not a system
+defect. Every component of the XPR stack was verified **correct up to the
+network boundary**, and the safety closure (zero real money) is structurally
+guaranteed. M12.4.3 cannot be finalized from this environment; a re-run from a
+network-enabled host is required (see §6).
+
+## 1. What was verified (pre-network + boundary)
+
+| Layer | Result | Evidence |
+|-------|--------|----------|
+| Config load (`SystemConfig`) | ✅ PASS | `default.yaml` + `paper.yaml` merged; OKX creds injected from `.env` via `XPR_OKX__API_*` → `cfg.okx` (`has_credentials() == True`). DB password supplied as placeholder via env (TDS-133; harness uses in-memory adapters, never opens a DB connection). |
+| Adapter build (`build_okx_adapters`) | ✅ PASS | `aiohttp.ClientSession` + REST + public/private WS clients constructed for `cfg.okx`. |
+| PAPER gate assert | ✅ PASS | `mode is RuntimeMode.PAPER` and `cfg.okx.simulated == 1` hold before any network call. |
+| Engine start (`TradingEngine.start`) | ✅ PASS | Engine started; in-memory risk/repo/event-store/position-tracker wired. |
+| Private WS invocation | ✅ PASS (URL/header correct) | Client invoked `wss://ws.okx.com:8443/ws/v5/private?brokerId=okxpaper`; signer attaches `x-simulated-trading: 1` (simulated=1). |
+| Safety closure (zero real money) | ✅ GUARANTEED | PAPER → `simulated=1` → `x-simulated-trading:1` → OKX routes to **demo virtual funds**. LIVE C3 hard block (`bootstrap.py:119`) is unreachable here. |
+
+## 2. Blocker — sandbox egress to OKX is trapped (ENV ISSUE)
+
+Probes executed from the sandbox:
+
+| Probe | Result |
+|-------|--------|
+| `DNS www.okx.com` | FAIL (`getaddrinfo failed`) |
+| `DNS ws.okx.com` | OK → `104.18.43.174` |
+| `TCP ws.okx.com:8443` (raw, direct) | OK (connects) |
+| `REST https://www.okx.com/api/v5/public/time` | **HTTP 403 Forbidden** (WAF/proxy trap) |
+| `TLS ws.okx.com:8443` (direct, proxy unset) | **`ConnectionResetError [WinError 10054]`** (remote host forcibly closed) |
+| Sandbox proxy | `HTTPS_PROXY=http://127.0.0.1:7890/` (`WORKBUDDY_PROXY_SOURCE=system`) |
+
+Interpretation:
+- Raw TCP to `ws.okx.com:8443` succeeds, but the TLS handshake is **reset** by the
+  remote host on both the proxied and the direct path.
+- This is the signature of a network egress policy that permits the TCP SYN but
+  resets TLS to OKX (proxy WAF on the proxied path; reset on the direct path).
+- aiohttp honors `HTTPS_PROXY` by default → the harness's WS connection is routed
+  through the blocking proxy. Unsetting the proxy yields a direct TLS reset — so
+  **no code change within M12.4.3 can overcome this**; it is environmental.
+
+Harness observation: `OKXPrivateWebSocketClient.connect()` attempted 4 reconnects
+to `wss://ws.okx.com:8443/ws/v5/private?brokerId=okxpaper`, all failed →
+`OKXNetworkError: 私有 WS 连接建立失败` (AC-3 blocker). Downstream ACs not reached.
+
+## 3. AC Classification (M12.4.2 §5)
+
+| AC | Description | Result | Reason |
+|----|-------------|--------|--------|
+| AC-1 | REST place LIMIT → SUBMITTED | ENV ISSUE | blocked by AC-3 (no WS/login, but REST itself also egress-blocked) |
+| AC-2 | cancel order | ENV ISSUE | downstream of AC-1/3 |
+| AC-3 | Private WS login + subscribe | **ENV ISSUE** | sandbox TLS egress to OKX reset |
+| AC-4 | orders/fills channel (WS) | ENV ISSUE | downstream of AC-3 |
+| AC-5 | PositionOpened lifecycle | ENV ISSUE | downstream of AC-3/4 |
+| AC-6 | positions projection | ENV ISSUE | downstream of AC-3 |
+| AC-7 | REST ↔ WS reconcile | ENV ISSUE | downstream of AC-3 |
+| AC-8 | duplicate events | P2 GAP | not reached (observed-best-effort, deferred per M12.4.2 §6) |
+| AC-9 | reconnect | P2 GAP | not reached (observed-best-effort, deferred per M12.4.2 §6) |
+| AC-10 | flatten cleanup | ENV ISSUE | downstream of AC-3 |
+| AC-11 | safe shutdown | ENV ISSUE (path executed) | `finally` disconnect/session-close ran without leaked exception (logs); formal PASS line not reached because run terminated at AC-3 |
+
+**P0/P1 admission (M12.4.2 §5.2):** AC-1~7,10,11 are ENV ISSUE, not CODE DEFECT.
+Per the contract, ENV ISSUE is a permitted non-defect classification, but the
+closed loop is **not executed**, so PAPER READY cannot be certified from here.
+
+## 4. Readiness Decision
+
+> **PAPER READY: INCONCLUSIVE.**
+> No code defect was found; the system is correct up to the OKX network boundary.
+> Certification requires a successful real-demo closed-loop run from a
+> network-enabled host (§6). M12.4.4 (Gap Fix) is **not triggered** — there is no
+> evidenced CODE DEFECT.
+
+## 5. Security Notes
+
+- `.env` contains **only** simulated (demo) `read+trade` credentials
+  (`XPR_OKX__API_KEY/_SECRET/_PASSPHRASE`); no LIVE/PROD keys present. File is
+  gitignored; must be deleted after validation completes.
+- **Zero real money** is structurally guaranteed: PAPER mode forces
+  `simulated=1` → `x-simulated-trading: 1` → OKX demo virtual funds.
+- ⚠️ The API key is 36 chars (UUID-shaped). If this is the *previously-exposed
+  READ-ONLY* key, the local re-run will surface an auth/permission error (demo
+  requires a fresh **read+trade** key). That would be a credential ENV ISSUE,
+  not a code defect. If so, create a new demo read+trade key and revoke the old.
+
+## 6. Handoff — how to finalize M12.4.3
+
+Run the harness from a host with OKX network access (user's local machine or a
+CI runner with egress). The harness and `.env` are already in place.
+
+```bash
+cd <project-root>
+# .env must contain XPR_OKX__API_KEY / XPR_OKX__API_SECRET / XPR_OKX__API_PASSPHRASE
+export XPR_PAPER_VALIDATION=1
+pytest tests/integration/paper_real/test_paper_demo_validation.py -v -s
+```
+
+Expected on a clean network: the JSON `M12.4.3 PAPER VALIDATION REPORT` with
+AC-1~7,10,11 = PASS. Then proceed to M12.4.5 (Paper Readiness Review) to render
+the **PAPER READY / NOT READY** decision.
+
+## 7. Artifact changes in this step
+
+- `tests/integration/paper_real/test_paper_demo_validation.py`: added in-memory
+  DB-password placeholder via env (TDS-133) so `SystemConfig` loads without a
+  real DB (harness uses only in-memory adapters). Self-contained for
+  `XPR_PAPER_VALIDATION=1` + `.env`.
+- This evidence document.

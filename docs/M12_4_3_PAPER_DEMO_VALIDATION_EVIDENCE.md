@@ -149,3 +149,36 @@ Still **ENV ISSUE**, **no CODE DEFECT**, **M12.4.4 not triggered**, **PAPER READ
 = INCONCLUSIVE**. No trading-logic or predictive-fix changes are warranted. The
 harness is correct up to the network boundary; finalizing M12.4.3 requires only
 network reachability to OKX.
+
+## 9. Discriminator run — proxy does NOT tunnel OKX (final classification)
+
+A REST probe through the host proxy `127.0.0.1:7890` was executed on the
+physical machine:
+
+```powershell
+$env:HTTPS_PROXY="http://127.0.0.1:7890"; $env:HTTP_PROXY="http://127.0.0.1:7890"
+python -c "import urllib.request as u; r=u.urlopen('https://www.okx.com/api/v5/public/time',timeout=12); print('REST_OK',r.status)"
+```
+
+Result: **`REST_FAIL HTTPError HTTP Error 403: Forbidden`**.
+
+### What this resolves
+- The proxy at `127.0.0.1:7890` is reachable but **actively blocks OKX** (returns
+  HTTP 403). It does **not** tunnel OKX traffic.
+- This makes the earlier "WS client does not pass `proxy=` to `ws_connect`"
+  observation **moot as a root cause**: even if the adapter were patched to route
+  the WebSocket through this proxy, the proxy itself returns 403 for OKX, so the
+  closed loop would still fail. The blocker is therefore **purely environmental**
+  (no working OKX egress), not a code defect.
+- **No CODE DEFECT is evidenced.** M12.4.4 (Gap Fix) is **not triggered**.
+
+### Final remediation (network only, no code change)
+1. Obtain a working VPN/exit that actually tunnels OKX (the `127.0.0.1:7890`
+   proxy does not), OR
+2. Run the harness from a host/network with direct OKX egress (overseas VPS or a
+   CI runner that can reach `ws.okx.com:8443`).
+Then re-run with `XPR_PAPER_VALIDATION=1` + `.env`; paste the full output to
+close M12.4.3 and proceed to M12.4.5 (Paper Readiness Review).
+
+**Verdict (final):** ENV ISSUE · no CODE DEFECT · M12.4.4 not triggered ·
+**PAPER READY = INCONCLUSIVE** pending a network that reaches OKX.

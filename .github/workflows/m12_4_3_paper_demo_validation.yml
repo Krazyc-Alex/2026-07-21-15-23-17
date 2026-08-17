@@ -1,0 +1,55 @@
+# M12.4.3 Real OKX Demo Validation — 在 GitHub 海外 Runner 上执行
+# 依据：M12.4.2 §4 (opt-in) / §8 (十七步) / docs/M12_4_3_PAPER_DEMO_VALIDATION_EVIDENCE.md
+#
+# 触发：仅手动 (workflow_dispatch)，绝不随 push/PR 自动跑
+#       —— 避免误触真实 Demo 网络、避免在未授权时消耗 Demo 会话。
+# 安全：
+#   - Demo 环境 = OKX 虚拟资金，不能提现，非真实资金路径。
+#   - 凭证仅来自仓库 Secrets (XPR_OKX__API_*)，不落盘、不打印明文。
+#   - harness 内部已硬断言 PAPER + simulated=1 → x-simulated-trading:1（零真钱）。
+#   - LIVE C3 硬阻断不可达；cleanup 在 finally 中执行（撤单/平仓/断开）。
+
+name: M12.4.3 Paper Demo Validation (OKX Demo)
+
+on:
+  workflow_dispatch:
+    inputs:
+      note:
+        description: "可选备注（仅记录用，不影响运行）"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  paper-demo:
+    name: Run M12.4.3 closed-loop against OKX Demo
+    runs-on: ubuntu-latest   # 美国 Runner：直连 OKX，无 GFW 拦截
+    timeout-minutes: 15
+    env:
+      XPR_PAPER_VALIDATION: "1"
+      XPR_OKX__API_KEY: ${{ secrets.OKX_DEMO_API_KEY }}
+      XPR_OKX__API_SECRET: ${{ secrets.OKX_DEMO_API_SECRET }}
+      XPR_OKX__API_PASSPHRASE: ${{ secrets.OKX_DEMO_API_PASSPHRASE }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          # aiohttp 是 OKX adapter 的实际运行依赖（factory.py / private_ws.py import），
+          # 但 pyproject 未声明于 [project].dependencies。此处显式补装，保证 harness
+          # 在干净 Runner 上可导入（不影响 xpr 任何代码；pyproject 声明缺口另行处理）。
+          pip install -e ".[dev]"
+          pip install aiohttp
+
+      - name: Run M12.4.3 minimal closed loop
+        run: pytest tests/integration/paper_real/test_paper_demo_validation.py -v -s

@@ -182,3 +182,44 @@ close M12.4.3 and proceed to M12.4.5 (Paper Readiness Review).
 
 **Verdict (final):** ENV ISSUE · no CODE DEFECT · M12.4.4 not triggered ·
 **PAPER READY = INCONCLUSIVE** pending a network that reaches OKX.
+
+## 10. Exhaustive host reachability matrix — physical machine is a hard dead-end
+
+All four available egress paths from the user's physical Windows machine were
+probed. **None reaches OKX.** M12.4.3 cannot complete on this host.
+
+| Path                                      | Probe result            | Meaning                                    |
+|-------------------------------------------|-------------------------|--------------------------------------------|
+| HTTP proxy `127.0.0.1:7890`               | `REST_FAIL 403`         | Proxy reachable but blocks OKX (no tunnel) |
+| SOCKS port `127.0.0.1:63127` (listening)  | `REST_FAIL 10054 reset` | Port up but SOCKS; Python/urllib can't use |
+| Direct (no proxy env)                     | `10054 reset`           | GFW blocks raw TLS to OKX                  |
+| TUN mode (proxy env cleared, test direct) | `TUN_FAIL 10054 reset`  | TUN not enabled / not routing OKX         |
+
+### Why this is conclusive, not another iteration
+- The private WS `wss://ws.okx.com:8443/...` fails at the **TLS layer** under
+  every configuration (proxied → 403; direct → reset). The TLS session to OKX is
+  never established, so credentials are never even sent (no 401 observed).
+- `63127` listens (`Test-NetConnection` → `TcpTestSucceeded: True`) but resets
+  an HTTP-CONNECT request → it is a **SOCKS** endpoint, which `urllib`/`aiohttp`
+  cannot consume via `HTTPS_PROXY`.
+- TUN test (proxy env removed) still reset → **no network-layer tunnel to OKX**
+  is active on this machine.
+
+### WS-proxy gap reconfirmed as moot (not a fix target)
+Even a *working* HTTP proxy would NOT carry the private WebSocket: aiohttp's
+`ws_connect` does not read `HTTPS_PROXY`, and `xpr/adapters/okx/private_ws.py`
+passes no `proxy=` argument. The only zero-code-change ways to reach OKX are
+therefore **TUN-mode (network-layer)** or a **direct-egress host** — both of
+which are environment concerns, not code defects.
+
+### Definitive path to close M12.4.3
+1. **Run the harness on a host with direct OKX egress** (overseas VPS, or a CI
+   runner that can reach `ws.okx.com:8443`). Zero code change. This is the
+   reliable closure.
+2. OR configure a **working TUN-mode VPN** on this machine and confirm with
+   `TUN_OK 200` before re-running. (HTTP/SOCKS proxy ports are insufficient.)
+
+### Governance reaffirmed
+No trading-logic change. No predictive fix (no dedup/reconnect/proxy patch).
+**M12.4.4 (Gap Fix) not triggered** — zero CODE DEFECT evidence. **PAPER READY
+= INCONCLUSIVE** until a real closed loop runs on an OKX-reachable host.

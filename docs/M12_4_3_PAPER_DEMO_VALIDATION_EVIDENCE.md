@@ -320,3 +320,37 @@ also explains why refreshing the secrets changed nothing.
 and will be re-verified on the US runner. The REST `HTTP 400` business code/msg
 remains unclassified because run 6 never reached order placement; the new 4xx
 envelope parser will surface it on the next run.
+
+## 13. Run 7 (46840438499) — real OKX 400 code surfaced: 50006 Invalid Content-Type
+
+The Demo WS domain fix worked: `connect()` no longer timed out and the harness
+reached order placement in ~3s. The newly added 4xx envelope parser finally
+exposed the real REST failure:
+
+```
+place LIMIT failed: ... HTTP 400 code=50006
+msg=Invalid Content-Type, please use the application/json format
+```
+
+Root cause: `OKXRestClient._request_json` sent `aiohttp` `data=<json str>` without
+an explicit header, so aiohttp defaulted to `application/x-www-form-urlencoded`.
+OKX V5 requires `Content-Type: application/json` for signed JSON bodies. This is
+a genuine adapter defect (not an ENV ISSUE), previously masked by the discarded
+4xx body. Fix: add the header whenever a JSON body is present; signature is
+unchanged (the header is not part of the OKX prehash).
+
+Two private-channel subscription errors were also observed but did not block
+order placement: `60018 Subscribe failed, wrong URL or channel:orders` and
+`64003 Your trading fee tier doesn't meet the requirement`. They are swallowed
+by the read loop as per-message warnings; their impact on AC-4/6 remains to be
+classified after the REST path passes.
+
+### Gate result (after fix)
+
+`ruff 0` · `mypy --strict xpr: 0 issues / 134 files` · `import-linter 4 KEPT` ·
+`pytest 1088 passed, 4 skipped` · `coverage 95.00%` · domain diff empty.
+
+### Verdict
+
+**PAPER READY still NOT READY.** Next run must show a successfully SUBMITTED
+LIMIT order; only then can cancel/MARKET/fill/lifecycle/positions be classified.

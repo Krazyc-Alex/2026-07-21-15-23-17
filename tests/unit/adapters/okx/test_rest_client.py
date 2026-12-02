@@ -210,6 +210,21 @@ class TestPlaceOrder:
             assert "51020" in result.reason
             assert "insufficient balance" in result.reason
 
+    async def test_post_sends_json_content_type(self) -> None:
+        """OKX V5 要求 JSON body 显式 application/json（50006，M12.4.3 实证）。"""
+        seen: list[str] = []
+
+        async def handler(request: web.Request) -> web.Response:
+            seen.append(request.headers.get("Content-Type", ""))
+            return web.json_response(
+                {"code": "0", "data": [{"clOrdId": "c1", "ordId": "o1", "sCode": "0"}]}
+            )
+
+        async with _client_for(handler) as client:
+            result = await client.place_order(_sample_request())
+            assert isinstance(result, Success)
+            assert seen == ["application/json"]
+
     async def test_retry_exhaustion_returns_failure(self) -> None:
         state = {"n": 0}
 

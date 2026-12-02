@@ -217,6 +217,11 @@ class OKXRestClient(OrderPort, AccountPort):
         )
         timestamp = self._time_sync.now_iso()
         headers = self._signer.sign_rest(timestamp, method, request_path, body)
+        # OKX V5 要求 JSON 请求体显式声明 Content-Type: application/json；
+        # aiohttp 的 data=<str> 默认发送 application/x-www-form-urlencoded，
+        # 会被 OKX 以 50006 Invalid Content-Type 拒绝（M12.4.3 真实 Demo 实证）。
+        if body:
+            headers = {**headers, "Content-Type": "application/json"}
         url = f"{self._base_url}{request_path}"
 
         last_error: AdapterError = OKXUnknownError("OKX 请求未执行")

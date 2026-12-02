@@ -226,13 +226,23 @@ async def test_paper_demo_closed_loop() -> None:
             acct_res = await rest_probe(
                 "GET", "/api/v5/account/config", endpoint_group="account"
             )
-            if not isinstance(acct_res, Failure):
+            if isinstance(acct_res, Failure):
+                print(
+                    "OKX_ACCOUNT_MODE_PROBE_FAILED: "
+                    f"{acct_res.error} / {acct_res.reason}"
+                )
+            else:
                 acct_rows = acct_res.value.get("data") or []
                 if acct_rows:
-                    evidence["okx_account_mode"] = {
+                    mode = {
                         "acctMode": acct_rows[0].get("acctMode"),
                         "posMode": acct_rows[0].get("posMode"),
                     }
+                    evidence["okx_account_mode"] = mode
+                    # pytest.fail 会跳过 _emit_report；直接打印确保失败时仍可见。
+                    print(f"OKX_ACCOUNT_MODE: {mode}")
+                else:
+                    print("OKX_ACCOUNT_MODE_PROBE: empty data")
 
         # AC-1: REST place LIMIT (far from market, will not fill) → SUBMITTED
         limit_req = OrderRequest(

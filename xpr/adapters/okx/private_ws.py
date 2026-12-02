@@ -253,13 +253,13 @@ class OKXPrivateWebSocketClient:
     async def subscribe_execution_events(self, *, inst_type: str = "SWAP") -> None:
         """一次性订阅三个执行事件私有频道。
 
-        ``positions`` 携带 ``instType``；``orders`` / ``fills`` 为账户级（不指定）。
+        OKX 的 ``orders`` / ``fills`` / ``positions`` 三个私有频道**都要求显式
+        ``instType``**；缺省时服务端返回 ``60018 Subscribe failed, wrong URL or
+        channel/parameters``（M12.4.3 run #15/#16 实证：orders/fills 未带 instType
+        时连续刷该错误）。故此处统一透传，不做「账户级频道可省略」的假设。
         """
         for channel in ("orders", "fills", "positions"):
-            if channel == "positions":
-                await self.subscribe(channel, inst_type=inst_type)
-            else:
-                await self.subscribe(channel)
+            await self.subscribe(channel, inst_type=inst_type)
 
     async def disconnect(self) -> None:
         """幂等关闭连接并停止所有任务（C9）。"""
@@ -422,7 +422,9 @@ class OKXPrivateWebSocketClient:
             ws = self._ws
             if ws is not None and not ws.closed:
                 with contextlib.suppress(Exception):
-                    await self._send({"op": "ping"})
+                    # OKX 心跳协议是**纯文本** ``ping`` / ``pong``，不是 JSON。
+                    # 发送 ``{"op":"ping"}`` 会被拒：60012 Illegal request（M12.4.3 实证）。
+                    await self._send_text("ping")
             if (
                 self._heartbeat_timeout > 0
                 and time.monotonic() - self._last_recv > self._heartbeat_timeout
@@ -446,6 +448,14 @@ class OKXPrivateWebSocketClient:
                 raise ConnectionError("私有 WS 连接被对端关闭")
 
     async def _handle_text(self, data: str) -> None:
+        # OKX 心跳是纯文本帧：``ping`` / ``pong``。必须先于 JSON 解析处理，
+        # 否则 json.loads 会对 "pong" 抛「消息非 JSON」（M12.4.3）。
+        text = data.strip()
+        if text == "pong":
+            return
+        if text == "ping":
+            await self._send_text("pong")
+            return
         try:
             payload = json.loads(data)
         except json.JSONDecodeError as exc:
@@ -541,7 +551,16 @@ class OKXPrivateWebSocketClient:
         ws = self._ws
         if ws is None or ws.closed:
             raise OKXWebSocketStateError("私有 WS 未连接，无法发送")
-        await ws.send_str(json.dumps(obj))
+        # 紧凑分隔符对齐 OKX 官方示例（``{"op":"subscribe","args":[...]}``），
+        # 避免服务端做字符串级校验时因空白拒绝。
+        await ws.send_str(json.dumps(obj, separators=(",", ":")))
+
+    async def _send_text(self, text: str) -> None:
+        """发送纯文本帧（OKX 心跳 ``ping`` / ``pong`` 专用）。"""
+        ws = self._ws
+        if ws is None or ws.closed:
+            raise OKXWebSocketStateError("私有 WS 未连接，无法发送")
+        await ws.send_str(text)
 
     async def _ensure_authenticated(self) -> None:
         """私有频道订阅前确认 login ack（无凭证时为空操作）。

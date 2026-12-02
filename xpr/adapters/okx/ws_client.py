@@ -14,8 +14,9 @@
 - **AC10-ADD**：``stream_candles()`` 严格产出 ``AsyncIterator[Candle]``；``confirm=0``
   的未闭合 K 线由 ``okx_candle_to_domain`` 返回 ``None``，仅在本层（读循环）过滤，
   **禁止 ``Candle | None`` / ``AsyncIterator[Candle | None]`` 跨越端口边界**（C9）。
-- 心跳：应用层每 ``heartbeat_interval`` 发送 ``{"op":"ping"}``，响应对端
-  ``{"op":"ping"}`` 为 ``{"op":"pong"}``；``heartbeat_timeout`` 内无消息则判定僵死并重连。
+- 心跳：应用层每 ``heartbeat_interval`` 发送**纯文本** ``ping``（非 JSON，发
+  ``{"op":"ping"}`` 会被 OKX 拒为 60012 Illegal request，M12.4.3 实证），对端回纯文本
+  ``pong``；``heartbeat_timeout`` 内无消息则判定僵死并重连。
 """
 
 from __future__ import annotations
@@ -366,7 +367,8 @@ class OKXWebSocketClient:
             ws = self._ws
             if ws is not None and not ws.closed:
                 with contextlib.suppress(Exception):
-                    await self._send({"op": "ping"})
+                    # OKX 心跳协议是**纯文本** ``ping`` / ``pong``，不是 JSON。
+                    await self._send_text("ping")
             # 僵死检测
             if (
                 self._heartbeat_timeout > 0
@@ -391,6 +393,14 @@ class OKXWebSocketClient:
                 raise ConnectionError("WS 连接被对端关闭")
 
     async def _handle_text(self, data: str) -> None:
+        # OKX 心跳是纯文本帧：``ping`` / ``pong``。必须先于 JSON 解析处理，
+        # 否则 json.loads 会对 "pong" 抛「消息非 JSON」（M12.4.3）。
+        text = data.strip()
+        if text == "pong":
+            return
+        if text == "ping":
+            await self._send_text("pong")
+            return
         try:
             payload = json.loads(data)
         except json.JSONDecodeError as exc:
@@ -443,7 +453,15 @@ class OKXWebSocketClient:
         ws = self._ws
         if ws is None or ws.closed:
             raise OKXWebSocketStateError("WS 未连接，无法发送")
-        await ws.send_str(json.dumps(obj))
+        # 紧凑分隔符对齐 OKX 官方示例（``{"op":"subscribe","args":[...]}``）。
+        await ws.send_str(json.dumps(obj, separators=(",", ":")))
+
+    async def _send_text(self, text: str) -> None:
+        """发送纯文本帧（OKX 心跳 ``ping`` / ``pong`` 专用）。"""
+        ws = self._ws
+        if ws is None or ws.closed:
+            raise OKXWebSocketStateError("WS 未连接，无法发送")
+        await ws.send_str(text)
 
     async def _authenticate_raw(self) -> None:
         timestamp = str(int(time.time()))

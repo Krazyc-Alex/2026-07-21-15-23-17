@@ -53,7 +53,12 @@ def _make_handler(behavior: dict) -> object:
             await ws.send_json({"op": "ping"})
         async for msg in ws:
             if msg.type == WSMsgType.TEXT:
-                data = __import__("json").loads(msg.data)
+                raw = msg.data
+                # OKX 心跳是纯文本帧（ping / pong），非 JSON（M12.4.3）。
+                if raw.strip() in ("ping", "pong"):
+                    data = {"op": raw.strip()}
+                else:
+                    data = __import__("json").loads(raw)
                 received.append(data)
                 op = data.get("op")
                 if op == "subscribe":
@@ -72,7 +77,7 @@ def _make_handler(behavior: dict) -> object:
                         # 每次订阅后均关闭（用于验证重连耗尽后放弃）
                         await ws.close()
                 elif op == "ping":
-                    await ws.send_json({"op": "pong"})
+                    await ws.send_str("pong")
                 elif op == "login":
                     await ws.send_json({"event": "login", "code": "0"})
             elif msg.type == WSMsgType.CLOSE:

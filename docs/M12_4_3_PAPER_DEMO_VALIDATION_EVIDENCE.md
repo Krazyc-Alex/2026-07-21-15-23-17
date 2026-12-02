@@ -604,3 +604,58 @@ semantics instead of an incorrect dual-mode assumption.
 
 Gates: `ruff 0`, `mypy --strict 0`, `import-linter 4 KEPT`, `pytest 1090 passed /
 4 skipped`, `git diff -- xpr/domain` empty (G-1 held).
+
+## 20. Run 14 — API-level account-level switch rejected (`51070`)
+
+Run 14 (`46877218161`, head `454e54d`) executed the new preflight. The probe now
+answers reliably (the earlier "empty data" was a mis-observed run):
+
+```
+OKX_ACCOUNT_MODE_BEFORE:  {'acctLv': '1', 'posMode': 'net_mode', 'perm': 'read_only,withdraw,trade', 'uid': '202611076301463552'}
+OKX_POS_MODE_USED: net (source=probe posMode)
+```
+
+`POST /api/v5/account/set-account-level {"acctLv": "2"}` was then refused:
+
+```
+{"code":"51070","data":[],
+ "msg":"You do not meet the requirements for switching to this account mode.
+        Please upgrade your account mode on the OKX website or app."}
+
+OKX_ACCOUNT_MODE_AFTER_SWITCH: {'acctLv': '1', ...}
+```
+
+The harness then failed fast as designed (no order was sent):
+
+```
+Failed: OKX Demo 账户为简单交易/现货模式（acctLv=1），无法交易 SWAP：
+任何下单都会返回 sCode=51010。...
+```
+
+### Classification
+
+| Item | Result |
+|------|--------|
+| Probe (`acctLv`/`posMode`/`perm`/`uid`) | WORKS — harness evidence is now complete |
+| Position mode resolution | CORRECT (`net`, from probe; §18 dual-mode override removed) |
+| API account-level switch | **BLOCKED by OKX (`51070`)** — requires the OKX website/app |
+| Order path | Never reached (fail-fast, zero orders sent) |
+
+`51070` is an OKX-side prerequisite (account/KYC/risk agreement), not a code or
+signature defect. No further code change can lift it; the account mode must be
+changed in the OKX Demo web or app UI.
+
+### Security observation (non-blocking, flagged)
+
+The Demo API key carries `perm: read_only,withdraw,trade`. A validation-only
+harness never needs `withdraw`. Recommend re-issuing the Demo key with
+`read_only,trade` only; this does not affect M12.4.3 results.
+
+### Required next step (single, external)
+
+In the OKX **Demo** account: switch the account mode from Simple/Spot (`acctLv=1`)
+to **Single-currency margin (`acctLv=2`)**. Then re-run the workflow; the harness
+will read `acctLv=2` and proceed straight to the closed loop.
+
+Gates unchanged: `ruff 0`, `mypy --strict 0`, `import-linter 4 KEPT`,
+`pytest 1090 passed / 4 skipped`, `git diff -- xpr/domain` empty.

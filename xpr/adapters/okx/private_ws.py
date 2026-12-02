@@ -45,6 +45,7 @@ from xpr.adapters.okx.errors import (
     OKXWebSocketError,
     OKXWebSocketStateError,
 )
+from xpr.adapters.okx.fill_derivation import OrderFillDeriver
 from xpr.adapters.okx.rate_limiter import TokenBucketRateLimiter
 from xpr.adapters.okx.signer import OKXSigner
 from xpr.adapters.okx.ws_client import WSConnectionState
@@ -73,6 +74,10 @@ _SUBSCRIBE_ACK_GRACE = 0.6
 # （如 fills 要求费率等级），与报文参数无关。M12.4.3 探针在 Demo 账户
 # （feeTier=null / level=Lv1）上实测两个码均出现且文案相同。
 _CHANNEL_ACCESS_DENIED_CODES = frozenset({"60001", "64003"})
+# 执行事件默认订阅集（ADR-024 Decision 1）：成交改由 orders 派生，fills 退出。
+# `fills` 频道被服务端按账户属性门禁（M12.4.3 §24 实证 64003 / feeTier=null），
+# 把它留在订阅集只会让每次启动都在准入处失败。INV-FILL-05：不得与派生同时启用。
+_EXECUTION_CHANNELS = ("orders", "positions")
 
 
 def _noop(*_args: object, **_kwargs: object) -> None:
@@ -99,9 +104,10 @@ def _parse_reduce_only(raw: object) -> bool:
 class OKXPrivateWebSocketClient:
     """OKX 私有执行事件 WS 客户端（ADR-023 Decision 1）。
 
-    承载 ``orders`` / ``fills`` / ``positions`` 私有频道，将解析后的领域对象经注入式
-    回调分发。不暴露行情流（无 ``stream_candles`` / ``_queue``），与 public 客户端
-    单一职责隔离。
+    默认承载 ``orders`` / ``positions`` 私有频道；成交事实由 ``orders`` 推送派生
+    （ADR-024）。``fills`` 频道可显式订阅，但受账户属性门禁且不得与派生同时启用
+    （INV-FILL-05）。解析后的领域对象经注入式回调分发。不暴露行情流
+    （无 ``stream_candles`` / ``_queue``），与 public 客户端单一职责隔离。
 
     生命周期：``connect()`` → 登录（若含凭证）→ 订阅 → 读循环 → 断线重连（指数退避）
     → ``disconnect()``（幂等）。
@@ -172,6 +178,9 @@ class OKXPrivateWebSocketClient:
         self._on_order_update = on_order_update
         self._on_fill = on_fill
         self._on_position_update = on_position_update
+        # ADR-024：成交事实由 orders 推送派生（fills 频道被账户属性门禁，不可依赖）。
+        # 派生游标跨重连保留：重连期间继续成交的增量必须继续计入。
+        self._fill_deriver = OrderFillDeriver()
 
         self._lock = asyncio.Lock()
         self._stop_event = asyncio.Event()
@@ -272,11 +281,13 @@ class OKXPrivateWebSocketClient:
         inst_type: str = "SWAP",
         allow_degraded: bool = False,
     ) -> dict[str, str | None]:
-        """一次性订阅三个执行事件私有频道（逐频道校验订阅结果）。
+        """一次性订阅默认执行事件私有频道（逐频道校验订阅结果）。
 
-        OKX 的 ``orders`` / ``fills`` / ``positions`` 三个私有频道**都要求显式
-        ``instType``**；缺省时服务端返回 ``60018 Subscribe failed, wrong URL or
-        channel/parameters``（M12.4.3 run #15/#16 实证）。
+        默认订阅集为 ``orders`` + ``positions``（ADR-024 Decision 1）：成交事实改由
+        ``orders`` 推送派生，``fills`` 频道不再订阅。
+
+        OKX 的这两个频道**都要求显式 ``instType``**；缺省时服务端返回 ``60018
+        Subscribe failed, wrong URL or channel/parameters``（M12.4.3 run #15/#16 实证）。
 
         订阅是异步协议：``subscribe`` 只负责发送，服务端的 ``event=error`` 经由读循环
         异步到达。仅在发送后即标记成功会掩盖真实失败（run #17 实证：fills 被拒后
@@ -305,7 +316,7 @@ class OKXPrivateWebSocketClient:
             OKXWebSocketError: 某频道因报文/参数错误被拒。
         """
         results: dict[str, str | None] = {}
-        for channel in ("orders", "fills", "positions"):
+        for channel in _EXECUTION_CHANNELS:
             self._last_error = None
             await self.subscribe(channel, inst_type=inst_type)
             await asyncio.sleep(_SUBSCRIBE_ACK_GRACE)
@@ -573,10 +584,12 @@ class OKXPrivateWebSocketClient:
         _log.debug("私有 WS 事件 %s code=%s", event, code)
 
     def _handle_data(self, payload: dict[str, Any]) -> None:
-        """分发私有频道数据到注入式回调（B 阶段 fills 携带 ``reduce_only``）。
+        """分发私有频道数据到注入式回调。
 
-        - ``orders``    → ``okx_order_to_domain``    → ``on_order_update``
-        - ``fills``     → ``okx_ws_fill_to_domain``  → ``on_fill(Fill, reduce_only)``
+        - ``orders``    → ``okx_order_to_domain`` → ``on_order_update``，
+          随后按 ADR-024 由同一行派生成交 → ``on_fill(Fill, reduce_only)``
+        - ``fills``     → ``okx_ws_fill_to_domain`` → ``on_fill``
+          （**默认不订阅**，见 `_EXECUTION_CHANNELS`；INV-FILL-05 禁止与派生同开）
         - ``positions`` → ``okx_position_to_domain`` → ``on_position_update``
         """
         arg = payload.get("arg", {})
@@ -585,6 +598,10 @@ class OKXPrivateWebSocketClient:
         if channel == "orders":
             for row in rows:
                 self._on_order_update(okx_order_to_domain(row))
+                # ADR-024：成交由 orders 推送派生（accFillSz 单调差分）。
+                # 逐行派生保持「订单更新 → 该订单的成交」配对顺序。
+                for fill, reduce_only in self._fill_deriver.derive([row]):
+                    self._on_fill(fill, reduce_only)
         elif channel == "fills":
             for row in rows:
                 fill = okx_ws_fill_to_domain(row)

@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from decimal import Decimal
 
 import pytest
 from aiohttp import ClientSession, WSMsgType, web
@@ -332,6 +333,36 @@ class TestPrivateWsDispatch:
         assert isinstance(store[0], Order)
         assert store[0].exchange_order_id == ExchangeOrderId("12345")
 
+    async def test_orders_push_derives_fill(self, server_and_client) -> None:
+        """ADR-024：orders 推送到 filled 时须派生出成交并分发到 on_fill。"""
+        _server, client, behavior = server_and_client
+        orders: list[Order] = []
+        fills: list[tuple[Fill, bool]] = []
+        client._on_order_update = lambda o: orders.append(o)  # type: ignore[attr-defined]
+        client._on_fill = lambda f, ro: fills.append((f, ro))  # type: ignore[attr-defined]
+        filled_row = dict(
+            _SAMPLE_ORDER,
+            state="filled",
+            accFillSz="2",
+            fillSz="2",
+            fillPx="0.5",
+            avgPx="0.5",
+            fee="-0.01",
+            feeCcy="USDT",
+        )
+        behavior["push_sample"] = {"orders": [filled_row]}
+        await client.connect()
+        await client.subscribe("orders")
+
+        assert await _wait_until(lambda: len(fills) >= 1)
+        assert len(orders) == 1
+        assert len(fills) == 1
+        fill, reduce_only = fills[0]
+        assert fill.quantity == Decimal("2")
+        assert reduce_only is False
+        # 合成 trade_id：(ordId, 累计量)。
+        assert fill.trade_id == TradeId("12345@2")
+
     async def test_fills_dispatch_to_on_fill(self, server_and_client) -> None:
         _server, client, behavior = server_and_client
         # B 阶段 on_fill 签名为 (Fill, reduce_only)，必须传入二元组。
@@ -427,7 +458,21 @@ _FEE_TIER_MSG = (
 
 @pytest.mark.unit
 class TestSubscribeExecutionEvents:
-    """逐频道订阅校验（M12.4.3：fills 频道被账户属性门禁）。"""
+    """逐频道订阅校验（M12.4.3：频道准入拒绝需与报文错误区分）。"""
+
+    async def test_default_channel_set_excludes_fills(
+        self, monkeypatch: pytest.MonkeyPatch, server_and_client
+    ) -> None:
+        """ADR-024 Decision 1：默认只订阅 orders + positions，fills 退出。"""
+        monkeypatch.setattr(private_ws_module, "_SUBSCRIBE_ACK_GRACE", 0.02)
+        _server, client, _behavior = server_and_client
+        await client.connect()
+
+        results = await client.subscribe_execution_events()
+
+        assert set(results) == {"orders", "positions"}
+        assert all(err is None for err in results.values())
+        assert set(client._subscriptions) == {"orders", "positions"}  # noqa: SLF001
 
     async def test_channel_access_denied_raises_typed_error(
         self, monkeypatch: pytest.MonkeyPatch, server_and_client
@@ -435,15 +480,15 @@ class TestSubscribeExecutionEvents:
         """64003 属账户属性拒绝 → 抛专用错误，且指明频道与 OKX 原始码。"""
         monkeypatch.setattr(private_ws_module, "_SUBSCRIBE_ACK_GRACE", 0.02)
         _server, client, behavior = server_and_client
-        behavior["reject_channels"] = {"fills": ("64003", _FEE_TIER_MSG)}
+        behavior["reject_channels"] = {"positions": ("64003", _FEE_TIER_MSG)}
         await client.connect()
 
         with pytest.raises(OKXChannelAccessDeniedError) as info:
             await client.subscribe_execution_events()
-        assert info.value.channel == "fills"
+        assert info.value.channel == "positions"
         assert info.value.okx_code == "64003"
         # 被拒频道必须从订阅集合回滚，否则每次重连都会重放它、再被拒一次。
-        assert "fills" not in client._subscriptions  # noqa: SLF001
+        assert "positions" not in client._subscriptions  # noqa: SLF001
 
     async def test_allow_degraded_records_channel_and_continues(
         self, monkeypatch: pytest.MonkeyPatch, server_and_client
@@ -451,17 +496,16 @@ class TestSubscribeExecutionEvents:
         """allow_degraded=True：记录失败频道后继续订阅，其余频道仍建立。"""
         monkeypatch.setattr(private_ws_module, "_SUBSCRIBE_ACK_GRACE", 0.02)
         _server, client, behavior = server_and_client
-        behavior["reject_channels"] = {"fills": ("64003", _FEE_TIER_MSG)}
+        behavior["reject_channels"] = {"positions": ("64003", _FEE_TIER_MSG)}
         await client.connect()
 
         results = await client.subscribe_execution_events(allow_degraded=True)
 
         assert results["orders"] is None
-        assert results["positions"] is None
-        assert results["fills"] is not None
-        assert "64003" in str(results["fills"])
-        # positions 在 fills 之后仍被订阅成功。
-        assert set(client._subscriptions) == {"orders", "positions"}  # noqa: SLF001
+        assert results["positions"] is not None
+        assert "64003" in str(results["positions"])
+        # positions 在 orders 之后被拒，orders 仍保留在订阅集合。
+        assert set(client._subscriptions) == {"orders"}  # noqa: SLF001
 
     async def test_param_error_is_not_degraded(
         self, monkeypatch: pytest.MonkeyPatch, server_and_client
@@ -470,7 +514,7 @@ class TestSubscribeExecutionEvents:
         monkeypatch.setattr(private_ws_module, "_SUBSCRIBE_ACK_GRACE", 0.02)
         _server, client, behavior = server_and_client
         behavior["reject_channels"] = {
-            "fills": ("60018", "Subscribe failed, wrong URL or channel/parameters")
+            "orders": ("60018", "Subscribe failed, wrong URL or channel/parameters")
         }
         await client.connect()
 

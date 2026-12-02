@@ -352,10 +352,9 @@ async def test_paper_demo_closed_loop() -> None:
 
         # AC-3: Private WS login + subscribe execution events
         await asyncio.wait_for(adapters.private_ws.connect(), timeout=CONNECT_TIMEOUT)
-        # allow_degraded：Demo 账户 feeTier=null 时 fills 频道被 64003 拒绝（账户属性，
-        # 非报文缺陷，M12.4.3 探针实证六种 instType 变体同一错误）。此处采集逐频道
-        # 结果再判 AC-3，而不是在首个拒绝点中止整个闭环——中止会让 AC-4~AC-7 失去
-        # 运行机会，反而掩盖「其余频道订阅正常」这一事实。
+        # ADR-024 Decision 1：默认订阅集为 orders + positions，fills 已退出（该频道被
+        # 账户属性门禁，Demo 账户 feeTier=null → 64003）。此处仍采集逐频道结果再判
+        # AC-3，而不是在首个拒绝点中止整个闭环——中止会让 AC-4~AC-7 失去运行机会。
         sub_results = await asyncio.wait_for(
             adapters.private_ws.subscribe_execution_events(allow_degraded=True),
             timeout=CONNECT_TIMEOUT,
@@ -424,14 +423,14 @@ async def test_paper_demo_closed_loop() -> None:
                 f"place MARKET failed: {mkt_res.error} / {mkt_res.reason}"
             )
 
-        # AC-4 (fills): wait for WS fill delivery
+        # AC-4 (fills): 等待 orders 派生出的成交（ADR-024）
         fill_ok = await _wait_until(lambda: len(fills) >= 1, OBSERVE_TIMEOUT)
         results[4] = "PASS" if (results.get(4) == "PASS" and fill_ok) else (
             "PASS" if fill_ok else "ENV ISSUE"
         )
         evidence["fills_received"] = len(fills)
 
-        # AC-5: lifecycle opened (PositionOpened emitted via real fill)
+        # AC-5: lifecycle opened (PositionOpened emitted via derived fill)
         opened = await event_store.get_events_by_type("PositionOpened")
         results[5] = "PASS" if opened else "ENV ISSUE"
         evidence["position_opened_events"] = len(opened)

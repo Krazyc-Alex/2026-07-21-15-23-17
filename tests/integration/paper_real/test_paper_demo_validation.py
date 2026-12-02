@@ -22,11 +22,15 @@ AC-8 (duplicate events) / AC-9 (reconnect) are observed best-effort and classifi
 from REAL Demo behavior (M12.4.2 §6/§8) — they are NOT pre-implemented as code fixes.
 """
 
+# E402 例外：本 harness 必须先在模块级加载 .env / 注入占位数据库密码，
+# 再导入依赖这些环境变量的配置层（ConfigLoader / EnvSecretProvider）。
+# ruff: noqa: E402
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 
@@ -129,7 +133,7 @@ def _emit_report(results: dict[int, str], evidence: dict[str, object]) -> None:
     """Print a structured (secret-free) AC classification report."""
     report = {
         "stage": "M12.4.3 Real OKX Demo Validation",
-        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "generated_at": datetime.now(UTC).isoformat(),
         "ac_results": {f"AC-{k}": v for k, v in sorted(results.items())},
         "evidence": evidence,
     }
@@ -205,7 +209,6 @@ async def test_paper_demo_closed_loop() -> None:
     adapters.private_ws.set_fill_handler(_on_fill)
     adapters.private_ws.set_position_handler(_on_position)
 
-    cleanup_done = False
     try:
         # AC-3: Private WS login + subscribe execution events
         await asyncio.wait_for(adapters.private_ws.connect(), timeout=CONNECT_TIMEOUT)
@@ -319,7 +322,6 @@ async def test_paper_demo_closed_loop() -> None:
                 adapters.order.place_order(close_req), timeout=CLEANUP_TIMEOUT
             )
             await asyncio.sleep(3.0)
-            cleanup_done = True
             results[10] = "PASS"
         except Exception as exc:  # noqa: BLE001 - cleanup best-effort
             results[10] = "ENV ISSUE"
@@ -327,18 +329,12 @@ async def test_paper_demo_closed_loop() -> None:
 
     finally:
         # AC-11 / safe shutdown (always attempted)
-        try:
+        with contextlib.suppress(Exception):
             await asyncio.wait_for(adapters.private_ws.disconnect(), timeout=10)
-        except Exception:  # noqa: BLE001
-            pass
-        try:
+        with contextlib.suppress(Exception):
             await asyncio.wait_for(adapters.session.close(), timeout=10)
-        except Exception:  # noqa: BLE001
-            pass
-        try:
+        with contextlib.suppress(Exception):
             await engine.stop()
-        except Exception:  # noqa: BLE001
-            pass
         results[11] = "PASS"
         evidence["shutdown"] = "WS disconnected + session closed"
 

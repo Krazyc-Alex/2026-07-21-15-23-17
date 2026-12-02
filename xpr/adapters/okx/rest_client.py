@@ -245,10 +245,39 @@ class OKXRestClient(OrderPort, AccountPort):
                 return self._fail(last_error, f"HTTP {status}")
 
             if status < 200 or status >= 300:
-                last_error = OKXInvalidResponseError(
-                    f"OKX HTTP {status}: {method} {path}", okx_code=str(status)
+                # OKX 在部分 4xx 响应（如下单参数/权限错误）中仍返回标准信封
+                # (code/msg/data)。此前直接丢弃 body，导致调用方只能看到裸
+                # "HTTP 400"，真实错误码与原因不可观测（M12.4.3 实证）。
+                # 此处解析信封：业务码优先用于分类，msg 原样保留在 reason 中；
+                # 非 JSON body 则截断原文，避免日志膨胀。
+                parsed_code: str | None = None
+                parsed_msg = ""
+                try:
+                    err_payload = json.loads(raw_text) if raw_text else {}
+                except json.JSONDecodeError:
+                    err_payload = {}
+                if isinstance(err_payload, dict):
+                    raw_code = err_payload.get("code")
+                    if raw_code is not None and str(raw_code) != "0":
+                        parsed_code = str(raw_code)
+                    raw_msg = err_payload.get("msg")
+                    if raw_msg:
+                        parsed_msg = str(raw_msg)
+                detail = parsed_msg or raw_text[:500]
+                if parsed_code is not None:
+                    okx_code = parsed_code
+                    err_cls = classify(okx_code) or OKXInvalidResponseError
+                else:
+                    okx_code = str(status)
+                    err_cls = OKXInvalidResponseError
+                last_error = err_cls(
+                    f"OKX HTTP {status}: {method} {path} "
+                    f"(code={okx_code}, msg={detail})",
+                    okx_code=okx_code,
                 )
-                return self._fail(last_error, f"HTTP {status}")
+                return self._fail(
+                    last_error, f"HTTP {status} code={okx_code} msg={detail}"
+                )
 
             try:
                 payload: dict[str, Any] = json.loads(raw_text) if raw_text else {}

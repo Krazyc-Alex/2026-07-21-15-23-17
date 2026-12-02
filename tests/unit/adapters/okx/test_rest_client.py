@@ -193,6 +193,23 @@ class TestPlaceOrder:
             assert isinstance(result, Failure)
             assert state["n"] == 1
 
+    async def test_http_400_preserves_okx_code_and_msg(self) -> None:
+        """4xx 信封内的 OKX 业务码/msg 必须透传（M12.4.3 可观测性修复）。"""
+
+        async def handler(request: web.Request) -> web.Response:
+            return web.json_response(
+                {"code": "51020", "msg": "insufficient balance", "data": []},
+                status=400,
+            )
+
+        async with _client_for(handler) as client:
+            result = await client.place_order(_sample_request())
+            assert isinstance(result, Failure)
+            assert isinstance(result.error, OKXInsufficientBalanceError)
+            assert result.error.okx_code == "51020"
+            assert "51020" in result.reason
+            assert "insufficient balance" in result.reason
+
     async def test_retry_exhaustion_returns_failure(self) -> None:
         state = {"n": 0}
 

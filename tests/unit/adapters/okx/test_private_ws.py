@@ -19,6 +19,7 @@ from aiohttp import ClientSession, WSMsgType, web
 from aiohttp.test_utils import TestServer
 
 from xpr.adapters.okx.dto import okx_ws_fill_to_domain
+from xpr.adapters.okx.errors import OKXAuthenticationError
 from xpr.adapters.okx.private_ws import OKXPrivateWebSocketClient
 from xpr.adapters.okx.rate_limiter import TokenBucketRateLimiter
 from xpr.adapters.okx.signer import OKXSigner
@@ -118,7 +119,16 @@ def _make_handler(behavior: dict) -> object:
                 elif op == "ping":
                     await ws.send_json({"op": "pong"})
                 elif op == "login":
-                    await ws.send_json({"event": "login", "code": "0"})
+                    delay = behavior.get("login_delay", 0.0)
+                    if delay:
+                        await asyncio.sleep(delay)
+                    await ws.send_json(
+                        {
+                            "event": "login",
+                            "code": behavior.get("login_code", "0"),
+                            "msg": behavior.get("login_msg", ""),
+                        }
+                    )
             elif msg.type == WSMsgType.CLOSE:
                 break
         return ws
@@ -259,6 +269,34 @@ class TestPrivateWsLifecycle:
                 WSConnectionState.CONNECTED,
                 WSConnectionState.SUBSCRIBED,
             )
+        finally:
+            await client.disconnect()
+            await session.close()
+
+    async def test_connect_waits_for_login_ack(self, server_and_client) -> None:
+        """含凭证时 connect 必须等 login ack，不得与订阅竞态（M12.4.3）。"""
+        _server, _client, behavior = server_and_client
+        behavior["login_delay"] = 0.3
+        client, session = await _make_credentialed_client(_server)
+        try:
+            started = time.monotonic()
+            await client.connect()
+            assert time.monotonic() - started >= 0.25
+        finally:
+            await client.disconnect()
+            await session.close()
+
+    async def test_login_failure_blocks_subscribe(self, server_and_client) -> None:
+        """login 失败必须阻断私有频道订阅并上抛认证错误（避免 60011）。"""
+        _server, _client, behavior = server_and_client
+        behavior["login_code"] = "50111"
+        behavior["login_msg"] = "invalid api key"
+        client, session = await _make_credentialed_client(_server)
+        try:
+            with pytest.raises(OKXAuthenticationError) as exc_info:
+                await client.connect()
+            assert "50111" in str(exc_info.value)
+            assert not any(m.get("op") == "subscribe" for m in behavior["received"])
         finally:
             await client.disconnect()
             await session.close()

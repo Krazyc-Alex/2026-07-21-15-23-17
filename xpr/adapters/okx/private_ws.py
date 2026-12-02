@@ -40,6 +40,7 @@ from xpr.adapters.okx.errors import (
     OKXAdapterError,
     OKXAuthenticationError,
     OKXNetworkError,
+    OKXSignatureError,
     OKXWebSocketError,
     OKXWebSocketStateError,
 )
@@ -62,6 +63,8 @@ _RECONNECT_CAP = 30.0
 _PRIVATE_RATE_GROUP = "private"
 _PRIVATE_RATE_CAPACITY = 20
 _PRIVATE_RATE_REFILL = 10.0
+# OKX WS 协议要求 login 成功 ack 后才能订阅私有频道；等待 ack 的上限（秒）。
+_LOGIN_ACK_TIMEOUT = 10.0
 
 
 def _noop(*_args: object, **_kwargs: object) -> None:
@@ -164,6 +167,12 @@ class OKXPrivateWebSocketClient:
         self._stop_event = asyncio.Event()
         self._connected_event = asyncio.Event()
         self._connect_failed_event = asyncio.Event()
+        # 登录 ack 门闩：login 成功/失败均由读循环 set，subscribe 前必须等待，
+        # 避免未登录订阅私有频道被 OKX 拒绝（60011 Please log in）。
+        self._login_event = asyncio.Event()
+        self._login_reason: str | None = None
+        self._read_task: asyncio.Task[None] | None = None
+        self._connect_failure: OKXAdapterError | None = None
         self._lifecycle_task: asyncio.Task[None] | None = None
         self._heartbeat_task: asyncio.Task[None] | None = None
         self._last_recv = 0.0
@@ -189,6 +198,7 @@ class OKXPrivateWebSocketClient:
             self._reconnect_attempts = 0
             self._connected_event.clear()
             self._connect_failed_event.clear()
+            self._connect_failure = None
             self._lifecycle_task = asyncio.create_task(self._lifecycle())
         connected = asyncio.create_task(self._connected_event.wait())
         failed = asyncio.create_task(self._connect_failed_event.wait())
@@ -202,6 +212,8 @@ class OKXPrivateWebSocketClient:
                 task.cancel()
         if self._connected_event.is_set():
             return
+        if self._connect_failure is not None:
+            raise self._connect_failure
         raise OKXNetworkError("私有 WS 连接建立失败")
 
     async def authenticate(self) -> None:
@@ -211,6 +223,10 @@ class OKXPrivateWebSocketClient:
         """
         await self._ensure_connected()
         if not self._config.has_credentials():
+            return
+        if self._login_event.is_set():
+            if self._login_reason is not None:
+                raise OKXAuthenticationError(f"私有 WS 登录失败: {self._login_reason}")
             return
         await self._authenticate_raw()
 
@@ -229,6 +245,7 @@ class OKXPrivateWebSocketClient:
             inst_id: 可选 ``instId`` 过滤。
         """
         await self._ensure_connected()
+        await self._ensure_authenticated()
         await self._rate_limiter.acquire(_PRIVATE_RATE_GROUP)
         self._subscriptions.add(channel)
         await self._subscribe_raw(channel, inst_type=inst_type, inst_id=inst_id)
@@ -273,21 +290,31 @@ class OKXPrivateWebSocketClient:
         """连接生命周期主管：建立 → 读循环 → 断线重连（指数退避）。"""
         attempt = 0
         while not self._stop_event.is_set():
+            reader: asyncio.Task[None] | None = None
             try:
-                await self._open_once()
+                reader = await self._open_once()
             except (TimeoutError, OKXAdapterError, OSError) as exc:
                 if self._stop_event.is_set():
                     break
                 _log.warning("私有 WS 连接失败（第 %d 次）: %s", attempt + 1, exc)
+                if isinstance(exc, (OKXAuthenticationError, OKXSignatureError)):
+                    # 认证/签名失败不可重试（OKX-156）：重连只会放大风险，
+                    # 且会掩盖真实凭证问题（M12.4.3）。
+                    _log.error("私有 WS 认证失败，停止重连: %s", exc)
+                    self._connect_failure = exc
+                    self._connect_failed_event.set()
+                    self._set_state(WSConnectionState.DISCONNECTED)
+                    break
             if self._stop_event.is_set():
                 break
-            try:
-                await self._read_loop()
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:  # noqa: BLE001 - 读循环异常已记录
-                if not self._stop_event.is_set():
-                    _log.warning("私有 WS 读循环异常: %s", exc)
+            if reader is not None:
+                try:
+                    await reader
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - 读循环异常已记录
+                    if not self._stop_event.is_set():
+                        _log.warning("私有 WS 读循环异常: %s", exc)
             await self._close_current()
             if self._stop_event.is_set():
                 break
@@ -305,8 +332,13 @@ class OKXPrivateWebSocketClient:
                 break
         self._set_state(WSConnectionState.DISCONNECTED)
 
-    async def _open_once(self) -> None:
-        """建立单次连接、登录、恢复订阅，并启动心跳任务。"""
+    async def _open_once(self) -> asyncio.Task[None]:
+        """建立单次连接、登录、恢复订阅，并启动读循环与心跳任务。
+
+        Returns:
+            读循环任务，由 ``_lifecycle`` 持有并 await。读循环必须先于 login 启动：
+            login ack 由读循环分发，先等 ack 再启动读循环会死锁。
+        """
         self._set_state(WSConnectionState.CONNECTING)
         try:
             ws = await self._session.ws_connect(
@@ -318,16 +350,29 @@ class OKXPrivateWebSocketClient:
                 f"私有 WS 连接失败: {self._config.ws_private_url}"
             ) from exc
         self._ws = ws
-        self._set_state(WSConnectionState.CONNECTED)
         self._last_recv = time.monotonic()
-        if self._config.has_credentials():
-            await self._authenticate_raw()
-        # 恢复既有订阅（重连场景）
-        for channel in list(self._subscriptions):
-            await self._subscribe_raw(channel)
-        self._heartbeat_task = asyncio.create_task(self._heartbeat_loop())
-        if self._subscriptions:
-            self._set_state(WSConnectionState.SUBSCRIBED)
+        # 每次连接重置登录门闩（重连必须重新登录）。
+        self._login_event.clear()
+        self._login_reason = None
+        self._read_task = asyncio.create_task(self._read_loop())
+        try:
+            if self._config.has_credentials():
+                await self._authenticate_raw()
+            # CONNECTED 门闩在 login ack 之后才置位：connect() 不会在认证完成前返回。
+            self._set_state(WSConnectionState.CONNECTED)
+            # 恢复既有订阅（重连场景；此时 login ack 已确认）。
+            for channel in list(self._subscriptions):
+                await self._subscribe_raw(channel)
+            self._heartbeat_task = asyncio.create_task(self._heartbeat_loop())
+            if self._subscriptions:
+                self._set_state(WSConnectionState.SUBSCRIBED)
+        except Exception:
+            self._read_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._read_task
+            self._read_task = None
+            raise
+        return self._read_task
 
     async def _read_loop(self) -> None:
         """读取消息直到连接关闭或停止。"""
@@ -346,10 +391,16 @@ class OKXPrivateWebSocketClient:
             raise ConnectionError("私有 WS 连接被对端关闭")
 
     async def _close_current(self) -> None:
-        """关闭当前连接与心跳任务（不重置 stop_event）。"""
+        """关闭当前连接与读/心跳任务（不重置 stop_event）。"""
         if self._heartbeat_task is not None:
             self._heartbeat_task.cancel()
             self._heartbeat_task = None
+        reader = self._read_task
+        if reader is not None and not reader.done():
+            reader.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await reader
+        self._read_task = None
         ws = self._ws
         if ws is not None and not ws.closed:
             with contextlib.suppress(Exception):
@@ -423,10 +474,13 @@ class OKXPrivateWebSocketClient:
                 f"私有 WS 事件错误 {code}: {payload.get('msg', '')}"
             )
         if event == "login":
+            # login ack 必须在读循环内消费：成功/失败都唤醒等待者，由调用方抛错，
+            # 避免读循环把认证异常吞成 warning 后继续发出未登录订阅（60011）。
             if code != "0":
-                raise OKXAuthenticationError(
-                    f"私有 WS 登录失败 {code}: {payload.get('msg', '')}"
-                )
+                self._login_reason = f"{code}: {payload.get('msg', '')}"
+            else:
+                self._login_reason = None
+            self._login_event.set()
             return
         _log.debug("私有 WS 事件 %s code=%s", event, code)
 
@@ -489,10 +543,26 @@ class OKXPrivateWebSocketClient:
             raise OKXWebSocketStateError("私有 WS 未连接，无法发送")
         await ws.send_str(json.dumps(obj))
 
+    async def _ensure_authenticated(self) -> None:
+        """私有频道订阅前确认 login ack（无凭证时为空操作）。
+
+        Raises:
+            OKXAuthenticationError: ack 超时或 login 失败。
+        """
+        if not self._config.has_credentials():
+            return
+        try:
+            await asyncio.wait_for(self._login_event.wait(), timeout=_LOGIN_ACK_TIMEOUT)
+        except TimeoutError as exc:
+            raise OKXAuthenticationError("私有 WS 登录 ack 超时") from exc
+        if self._login_reason is not None:
+            raise OKXAuthenticationError(f"私有 WS 登录失败: {self._login_reason}")
+
     async def _authenticate_raw(self) -> None:
         timestamp = str(int(time.time()))
         params = self._signer.sign_login(timestamp)
         await self._send({"op": "login", "args": [params]})
+        await self._ensure_authenticated()
 
     async def _subscribe_raw(
         self,

@@ -223,3 +223,53 @@ which are environment concerns, not code defects.
 No trading-logic change. No predictive fix (no dedup/reconnect/proxy patch).
 **M12.4.4 (Gap Fix) not triggered** — zero CODE DEFECT evidence. **PAPER READY
 = INCONCLUSIVE** until a real closed loop runs on an OKX-reachable host.
+
+## 11. GitHub Actions (US runner) — network blocker removed, two observability/protocol defects found
+
+The zero-cost route was taken: an opt-in `workflow_dispatch` workflow
+(`.github/workflows/m12_4_3_paper_demo_validation.yml`) runs the harness on
+`ubuntu-latest`. The runner **does reach OKX**, so the physical-machine
+network blocker of §10 is no longer on the critical path.
+
+| Run | Head commit | Observed failure |
+|-----|-------------|------------------|
+| 46803550550 | `35cbc6d` | `AttributeError: 'Failure' object has no attribute 'is_ok'` (harness bug) |
+| 46816469409 / 46830554776 / 46833737691 | `dfffb13` | 3× `60011 Please log in` + `place LIMIT failed: OK HTTP 400: POST /api/v5/trade/order` |
+
+- The harness bug was closed in `dfffb13` (3 call sites → `isinstance(..., Failure)`);
+  `Result` is `Success[T] | Failure[E]` and has no `is_ok()`.
+- All three repository Secrets were refreshed (KEY / SECRET / PASSPHRASE). Re-runs
+  produced the **identical** failure signature, so stale credentials are ruled out.
+- The `HTTP 400` reason was only `HTTP 400` — the OKX envelope body was discarded,
+  so the real business `code`/`msg` could not be classified (observability defect).
+- The private WS sent `login` but never waited for its ack before subscribing;
+  OKX requires login success first, so `60011` could mask the true auth result
+  (protocol race).
+
+### Fixes applied (adapter layer only; G-1 domain diff = empty)
+
+1. `xpr/adapters/okx/rest_client.py` — HTTP 4xx responses now parse the OKX
+   envelope: business `code` drives error classification, `msg` is preserved in
+   both the error message and the `Failure.reason`; non-JSON bodies are truncated.
+2. `xpr/adapters/okx/private_ws.py` — the read loop now starts before `login`,
+   `CONNECTED` is latched only after the login ack, `subscribe()` waits for the
+   ack, auth/signature failures stop reconnecting and surface the original error
+   instead of being swallowed as a warning.
+3. `pyproject.toml` — `aiohttp` declared as a runtime dependency (the workflow
+   previously had to install it manually).
+
+Unit coverage added for 4xx code/msg propagation, login-ack ordering, and
+login-failure subscription blocking.
+
+### Gate result (local, after fixes)
+
+`ruff 0` · `mypy --strict xpr: 0 issues / 134 files` · `import-linter 4 KEPT` ·
+`pytest 1086 passed, 4 skipped` · `coverage 94.99% (≥90%)` · `git diff -- xpr/domain` empty.
+
+### Verdict (this stage)
+
+Network reachability is **proven**; the earlier "no CODE DEFECT" verdict is
+superseded by two **evidenced adapter defects** (observability + login ordering).
+Neither touches trading logic. **PAPER READY remains NOT READY** until a re-run on
+the US runner either completes the closed loop or surfaces the real OKX error
+code/msg for classification.

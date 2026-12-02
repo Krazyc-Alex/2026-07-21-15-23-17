@@ -29,10 +29,10 @@ jobs:
     timeout-minutes: 15
     env:
       XPR_PAPER_VALIDATION: "1"
-      # Demo 账户为双向持仓（runs 10-12: posSide=net → sCode=51010），
-      # harness 据此以 posSide=long 下单、以 sell+posSide=long 平仓。
-      # 产品契约（ADR-006 单向）不变，此处仅限定验证入口的账户模式。
-      XPR_OKX_POS_MODE: "long_short"
+      # Demo 账户预检：run 13 实测 acctLv=1（简单交易/现货模式）→ 无法交易 SWAP，
+      # 任何下单必返 sCode=51010。此处显式切换为 acctLv=2（现货和合约模式）。
+      # OKX set-account-level 仅作用于模拟盘，不会触及实盘账户。
+      XPR_OKX_ACCOUNT_LEVEL: "2"
       XPR_OKX__API_KEY: ${{ secrets.OKX_DEMO_API_KEY }}
       XPR_OKX__API_SECRET: ${{ secrets.OKX_DEMO_API_SECRET }}
       XPR_OKX__API_PASSPHRASE: ${{ secrets.OKX_DEMO_API_PASSPHRASE }}

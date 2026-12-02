@@ -551,3 +551,56 @@ Gates after this change: `ruff 0`, `mypy --strict 0`, `import-linter 4 KEPT`,
 `pytest 1090 passed / 4 skipped`, `coverage 95.02%`, `git diff -- xpr/domain`
 empty (G-1 held).
 
+
+## 19. Run 13 — real root cause: `acctLv=1` (Simple/Spot mode), not position mode
+
+Run 13 (`46875890967`, head `98b41a1`) executed with `XPR_OKX_POS_MODE=long_short`
+and finally printed the account configuration that runs 11-12 could not read:
+
+```
+OKX_ACCOUNT_MODE: {'acctLv': '1', 'acctMode': None, 'posMode': 'net_mode'}
+OKX_POS_MODE_USED: long_short (source=env XPR_OKX_POS_MODE)
+```
+
+Then the LIMIT order still failed with the identical envelope:
+
+```
+place LIMIT failed: OKX 业务错误 1: All operations failed |
+  sCode=51010 sMsg=You can't complete this request under your current account mode.
+```
+
+### Correction of the §18 hypothesis
+
+`posMode` is **`net_mode`** — the account was already one-way, so the
+long/short adaptation authorized earlier was unnecessary. The single blocking
+fact is `acctLv=1` (**Simple / Spot mode**), which cannot trade any derivative:
+OKX rejects SWAP orders from a spot-mode account with 51010 regardless of
+`posSide`. Per OKX's own guidance, only `acctLv` 2/3/4 support derivatives.
+
+`acctMode: None` also shows the earlier probe read a field that V5 does not
+return; `acctLv` + `posMode` are the authoritative fields, and they are now what
+the harness records.
+
+### Harness change (still harness-only)
+
+| Step | Behaviour |
+|------|-----------|
+| Preflight A | Reads `acctLv`/`posMode`/`perm`/`uid` **before** any WS connection |
+| Level switch | If `XPR_OKX_ACCOUNT_LEVEL` is set and differs, calls `POST /api/v5/account/set-account-level` (demo-only endpoint) and re-reads the config |
+| Fail fast | If `acctLv` is still `1`, fails immediately with an actionable message instead of one more cryptic 51010 |
+| Pos mode | `XPR_OKX_POS_MODE` → probe `posMode` → one-way default (probe is now authoritative; it answered `net_mode`) |
+
+The workflow sets `XPR_OKX_ACCOUNT_LEVEL: "2"` (Spot and futures mode) and drops
+the `long_short` override, so the run exercises the product's own one-way
+semantics instead of an incorrect dual-mode assumption.
+
+### Next-run classification
+
+| Observed | Meaning |
+|----------|---------|
+| `set-account-level` OK + LIMIT SUBMITTED + AC-1~7 PASS | M12.4.3 PASS → PAPER READY candidate |
+| `set-account-level` rejected (59000/50113/etc.) | Account cannot switch via API → user must switch in the OKX Demo web UI, then re-run |
+| New `sCode` after the switch | New evidenced defect; fix and re-run |
+
+Gates: `ruff 0`, `mypy --strict 0`, `import-linter 4 KEPT`, `pytest 1090 passed /
+4 skipped`, `git diff -- xpr/domain` empty (G-1 held).

@@ -42,6 +42,7 @@ import os
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 from dotenv import load_dotenv
 
@@ -138,10 +139,9 @@ _POS_MODE_LONG_SHORT = "long_short"
 def _resolve_pos_mode(probe_pos_mode: str | None) -> tuple[str, str]:
     """Resolve which OKX position mode the harness must emit.
 
-    Precedence: explicit env override → account-config probe → dual mode.
-    The dual-mode default is evidence-driven (runs 10-12: ``posSide=net`` was
-    rejected with 51010), not a predictive guess; the source is always recorded
-    in the evidence report.
+    Precedence: explicit env override → account-config probe → one-way (product
+    design). Run 13 showed the Demo account reports ``posMode=net_mode``, so the
+    probe is the authoritative source whenever it answers.
 
     Args:
         probe_pos_mode: ``posMode`` value read from ``GET /api/v5/account/config``
@@ -157,7 +157,7 @@ def _resolve_pos_mode(probe_pos_mode: str | None) -> tuple[str, str]:
         return _POS_MODE_NET, "probe posMode"
     if probe_pos_mode == "long_short_mode":
         return _POS_MODE_LONG_SHORT, "probe posMode"
-    return _POS_MODE_LONG_SHORT, "default (runs 10-12: net rejected with 51010)"
+    return _POS_MODE_NET, "default (product design: one-way, ADR-006)"
 
 
 def _open_pos_side(pos_mode: str) -> PositionSide:
@@ -172,6 +172,31 @@ def _open_pos_side(pos_mode: str) -> PositionSide:
 def _is_dual(pos_mode: str) -> bool:
     """Whether ``pos_mode`` is OKX long/short (two-way) position mode."""
     return pos_mode == _POS_MODE_LONG_SHORT
+
+
+async def _read_account_config(rest_call: Any) -> dict[str, str | None]:
+    """Read the OKX account configuration that governs order acceptance.
+
+    Args:
+        rest_call: Bound ``OKXRestClient._request_json`` coroutine callable.
+
+    Returns:
+        ``acctLv`` / ``posMode`` / ``perm`` (or an ``error`` key). Empty dict when
+        OKX reports no ``data``.
+    """
+    res = await rest_call("GET", "/api/v5/account/config", endpoint_group="account")
+    if isinstance(res, Failure):
+        return {"error": f"{res.error} / {res.reason}"}
+    rows = res.value.get("data") or []
+    if not rows:
+        return {}
+    row = rows[0]
+    return {
+        "acctLv": row.get("acctLv"),
+        "posMode": row.get("posMode"),
+        "perm": row.get("perm"),
+        "uid": row.get("uid"),
+    }
 
 
 def _now_ms() -> int:
@@ -270,44 +295,41 @@ async def test_paper_demo_closed_loop() -> None:
     adapters.private_ws.set_position_handler(_on_position)
 
     try:
-        # AC-3: Private WS login + subscribe execution events
-        await asyncio.wait_for(adapters.private_ws.connect(), timeout=CONNECT_TIMEOUT)
-        await asyncio.wait_for(
-            adapters.private_ws.subscribe_execution_events(),
-            timeout=CONNECT_TIMEOUT,
-        )
-        results[3] = "PASS"
-        evidence["private_ws"] = "login+subscribe OK"
+        # === Preflight A: 账户模式（决定能否交易 SWAP + posSide 语义）===
+        # acctLv=1（简单交易/现货模式）不支持任何衍生品，下单必返 sCode=51010
+        # （runs 10–13 实测）。XPR_OKX_ACCOUNT_LEVEL 可显式切换到目标等级
+        # （OKX set-account-level 仅适用于模拟盘，不会触及实盘账户）。
+        rest_call = getattr(adapters.order, "_request_json", None)
+        if rest_call is None:
+            pytest.fail("OKX adapter 缺少 _request_json，无法执行账户预检")
 
-        # Preflight: 记录 OKX 账户模式并据此决定本次 harness 的 posSide 语义。
-        # 产品契约仍为单向（ADR-006），此处只适配 harness 自身请求构造。
-        probe_pos_mode: str | None = None
-        rest_probe = getattr(adapters.order, "_request_json", None)
-        if rest_probe is not None:
-            acct_res = await rest_probe(
-                "GET", "/api/v5/account/config", endpoint_group="account"
+        before = await _read_account_config(rest_call)
+        evidence["okx_account_mode_before"] = before
+        print(f"OKX_ACCOUNT_MODE_BEFORE: {before}")
+
+        target_acct_lv = os.environ.get("XPR_OKX_ACCOUNT_LEVEL", "").strip()
+        acct = before
+        if target_acct_lv and before.get("acctLv") != target_acct_lv:
+            switch = await rest_call(
+                "POST",
+                "/api/v5/account/set-account-level",
+                json_body={"acctLv": target_acct_lv},
+                endpoint_group="account",
             )
-            if isinstance(acct_res, Failure):
-                print(
-                    "OKX_ACCOUNT_MODE_PROBE_FAILED: "
-                    f"{acct_res.error} / {acct_res.reason}"
-                )
-            else:
-                acct_rows = acct_res.value.get("data") or []
-                if acct_rows:
-                    acct_modes = {
-                        "acctLv": acct_rows[0].get("acctLv"),
-                        "acctMode": acct_rows[0].get("acctMode"),
-                        "posMode": acct_rows[0].get("posMode"),
-                    }
-                    probe_pos_mode = acct_rows[0].get("posMode")
-                    evidence["okx_account_mode"] = acct_modes
-                    # pytest.fail 会跳过 _emit_report；直接打印确保失败时仍可见。
-                    print(f"OKX_ACCOUNT_MODE: {acct_modes}")
-                else:
-                    print("OKX_ACCOUNT_MODE_PROBE: empty data")
+            switch_detail: object = (
+                f"FAILED: {switch.error} / {switch.reason}"
+                if isinstance(switch, Failure)
+                else switch.value.get("data")
+            )
+            evidence["acct_level_switch"] = switch_detail
+            print(f"OKX_ACCT_LEVEL_SWITCH -> {target_acct_lv}: {switch_detail}")
+            await asyncio.sleep(1.0)
+            acct = await _read_account_config(rest_call)
+            print(f"OKX_ACCOUNT_MODE_AFTER_SWITCH: {acct}")
 
-        pos_mode, pos_mode_source = _resolve_pos_mode(probe_pos_mode)
+        evidence["okx_account_mode"] = acct
+
+        pos_mode, pos_mode_source = _resolve_pos_mode(acct.get("posMode"))
         opening_pos_side = _open_pos_side(pos_mode)
         evidence["pos_mode"] = pos_mode
         evidence["pos_mode_source"] = pos_mode_source
@@ -319,6 +341,23 @@ async def test_paper_demo_closed_loop() -> None:
             else "sell + posSide=net + reduceOnly=true"
         )
         print(f"OKX_POS_MODE_USED: {pos_mode} (source={pos_mode_source})")
+
+        if acct.get("acctLv") == "1":
+            pytest.fail(
+                "OKX Demo 账户为简单交易/现货模式（acctLv=1），无法交易 SWAP："
+                "任何下单都会返回 sCode=51010。请在 OKX 将账户模式切换为"
+                "单币种保证金(2)/跨币种保证金(3)，或设置 XPR_OKX_ACCOUNT_LEVEL"
+                " 由 harness 调用 set-account-level 切换。"
+            )
+
+        # AC-3: Private WS login + subscribe execution events
+        await asyncio.wait_for(adapters.private_ws.connect(), timeout=CONNECT_TIMEOUT)
+        await asyncio.wait_for(
+            adapters.private_ws.subscribe_execution_events(),
+            timeout=CONNECT_TIMEOUT,
+        )
+        results[3] = "PASS"
+        evidence["private_ws"] = "login+subscribe OK"
 
         # AC-1: REST place LIMIT (far from market, will not fill) → SUBMITTED
         limit_req = OrderRequest(

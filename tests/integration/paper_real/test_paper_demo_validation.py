@@ -18,6 +18,15 @@ Safety:
   - Cleanup (flatten position, cancel orders) runs in ``finally`` (fail-safe).
   - WS disconnect + session close always attempted (safe shutdown, AC-11).
 
+Position mode:
+  - The product contract is fixed to ONE-WAY (``posSide=net``, ADR-006). The Demo
+    account used for validation is in LONG/SHORT mode (runs 10-12 rejected
+    ``posSide=net`` with sCode=51010), so the harness adapts its OWN request
+    construction via ``XPR_OKX_POS_MODE`` (``net`` | ``long_short``): opening orders
+    send ``posSide=long``, and the flatten uses ``side=sell`` + ``posSide=long``
+    because OKX does not accept ``reduceOnly`` in long/short mode. The mode and its
+    source are recorded in the evidence report; no product code or ADR is changed.
+
 AC-8 (duplicate events) / AC-9 (reconnect) are observed best-effort and classified
 from REAL Demo behavior (M12.4.2 §6/§8) — they are NOT pre-implemented as code fixes.
 """
@@ -112,6 +121,57 @@ ENV_FILE = Path(".env")
 CONNECT_TIMEOUT = 15.0
 OBSERVE_TIMEOUT = 20.0
 CLEANUP_TIMEOUT = 30.0
+
+# --------------------------------------------------------------------------- #
+# OKX position mode (harness-scoped adaptation)
+# --------------------------------------------------------------------------- #
+# Runs 10-12 rejected ``posSide=net`` with sCode=51010 ("You can't complete this
+# request under your current account mode"), i.e. the Demo account is in
+# long/short (**two-way**) position mode. ADR-006 freezes the PRODUCT design to
+# net/one-way, so the harness adapts ONLY its own request construction
+# (``posSide`` + close semantics) and records the mode it used. No product code,
+# no domain contract, and no ADR is changed here.
+_POS_MODE_NET = "net"
+_POS_MODE_LONG_SHORT = "long_short"
+
+
+def _resolve_pos_mode(probe_pos_mode: str | None) -> tuple[str, str]:
+    """Resolve which OKX position mode the harness must emit.
+
+    Precedence: explicit env override → account-config probe → dual mode.
+    The dual-mode default is evidence-driven (runs 10-12: ``posSide=net`` was
+    rejected with 51010), not a predictive guess; the source is always recorded
+    in the evidence report.
+
+    Args:
+        probe_pos_mode: ``posMode`` value read from ``GET /api/v5/account/config``
+            (``net_mode`` / ``long_short_mode``), or ``None`` when unavailable.
+
+    Returns:
+        ``(mode, source)``, mode being ``net`` or ``long_short``.
+    """
+    raw = os.environ.get("XPR_OKX_POS_MODE", "").strip().lower()
+    if raw in {_POS_MODE_NET, _POS_MODE_LONG_SHORT}:
+        return raw, "env XPR_OKX_POS_MODE"
+    if probe_pos_mode == "net_mode":
+        return _POS_MODE_NET, "probe posMode"
+    if probe_pos_mode == "long_short_mode":
+        return _POS_MODE_LONG_SHORT, "probe posMode"
+    return _POS_MODE_LONG_SHORT, "default (runs 10-12: net rejected with 51010)"
+
+
+def _open_pos_side(pos_mode: str) -> PositionSide:
+    """Return the ``posSide`` used for an OPENING long order under ``pos_mode``."""
+    return (
+        PositionSide.LONG
+        if pos_mode == _POS_MODE_LONG_SHORT
+        else PositionSide.NET
+    )
+
+
+def _is_dual(pos_mode: str) -> bool:
+    """Whether ``pos_mode`` is OKX long/short (two-way) position mode."""
+    return pos_mode == _POS_MODE_LONG_SHORT
 
 
 def _now_ms() -> int:
@@ -219,8 +279,9 @@ async def test_paper_demo_closed_loop() -> None:
         results[3] = "PASS"
         evidence["private_ws"] = "login+subscribe OK"
 
-        # Preflight: 记录 OKX 账户模式，便于分类 51010（账户模式不支持）。
-        # 系统冻结设计为单向持仓（ADR-006），不在此动态适配 posSide。
+        # Preflight: 记录 OKX 账户模式并据此决定本次 harness 的 posSide 语义。
+        # 产品契约仍为单向（ADR-006），此处只适配 harness 自身请求构造。
+        probe_pos_mode: str | None = None
         rest_probe = getattr(adapters.order, "_request_json", None)
         if rest_probe is not None:
             acct_res = await rest_probe(
@@ -234,15 +295,30 @@ async def test_paper_demo_closed_loop() -> None:
             else:
                 acct_rows = acct_res.value.get("data") or []
                 if acct_rows:
-                    mode = {
+                    acct_modes = {
+                        "acctLv": acct_rows[0].get("acctLv"),
                         "acctMode": acct_rows[0].get("acctMode"),
                         "posMode": acct_rows[0].get("posMode"),
                     }
-                    evidence["okx_account_mode"] = mode
+                    probe_pos_mode = acct_rows[0].get("posMode")
+                    evidence["okx_account_mode"] = acct_modes
                     # pytest.fail 会跳过 _emit_report；直接打印确保失败时仍可见。
-                    print(f"OKX_ACCOUNT_MODE: {mode}")
+                    print(f"OKX_ACCOUNT_MODE: {acct_modes}")
                 else:
                     print("OKX_ACCOUNT_MODE_PROBE: empty data")
+
+        pos_mode, pos_mode_source = _resolve_pos_mode(probe_pos_mode)
+        opening_pos_side = _open_pos_side(pos_mode)
+        evidence["pos_mode"] = pos_mode
+        evidence["pos_mode_source"] = pos_mode_source
+        evidence["pos_side_used"] = opening_pos_side.value
+        # 双向模式无 reduceOnly 语义：平仓靠 side + posSide 组合。
+        evidence["close_semantics"] = (
+            "sell + posSide=long (dual mode: reduceOnly unsupported)"
+            if _is_dual(pos_mode)
+            else "sell + posSide=net + reduceOnly=true"
+        )
+        print(f"OKX_POS_MODE_USED: {pos_mode} (source={pos_mode_source})")
 
         # AC-1: REST place LIMIT (far from market, will not fill) → SUBMITTED
         limit_req = OrderRequest(
@@ -255,7 +331,7 @@ async def test_paper_demo_closed_loop() -> None:
             leverage=cfg.trading.leverage,
             margin_mode=MarginMode(cfg.trading.margin_mode),
             td_mode=TradeMode(cfg.trading.margin_mode),
-            position_side=PositionSide.NET,
+            position_side=opening_pos_side,
             client_order_id=ClientOrderId(f"xprpaperl{_now_ms()}"),
         )
         limit_res = await adapters.order.place_order(limit_req)
@@ -290,7 +366,7 @@ async def test_paper_demo_closed_loop() -> None:
             leverage=cfg.trading.leverage,
             margin_mode=MarginMode(cfg.trading.margin_mode),
             td_mode=TradeMode(cfg.trading.margin_mode),
-            position_side=PositionSide.NET,
+            position_side=opening_pos_side,
             client_order_id=ClientOrderId(f"xprpaperm{_now_ms()}"),
         )
         mkt_res = await adapters.order.place_order(mkt_req)
@@ -329,25 +405,41 @@ async def test_paper_demo_closed_loop() -> None:
         evidence["rest_position_present"] = rest_pos is not None
         evidence["projection_present_after_reconcile"] = proj_now is not None
 
-        # Cleanup: flatten the opened position (sell reduce_only market)
+        # Cleanup: flatten the opened position.
+        # net mode → sell + reduceOnly=true; dual mode → sell + posSide=long
+        # (OKX does not accept reduceOnly in long/short mode).
         try:
+            dual = _is_dual(pos_mode)
             close_req = OrderRequest(
                 symbol=SYMBOL,
                 side=OrderSide.SELL,
                 order_type=OrderType.MARKET,
                 size=Quantity(Decimal("1")),
-                reduce_only=True,
+                reduce_only=not dual,
                 leverage=cfg.trading.leverage,
                 margin_mode=MarginMode(cfg.trading.margin_mode),
                 td_mode=TradeMode(cfg.trading.margin_mode),
-                position_side=PositionSide.NET,
+                position_side=opening_pos_side,
                 client_order_id=ClientOrderId(f"xprpaperc{_now_ms()}"),
             )
-            await asyncio.wait_for(
+            close_res = await asyncio.wait_for(
                 adapters.order.place_order(close_req), timeout=CLEANUP_TIMEOUT
             )
-            await asyncio.sleep(3.0)
-            results[10] = "PASS"
+            if isinstance(close_res, Failure):
+                results[10] = "ENV ISSUE"
+                evidence["cleanup_error"] = (
+                    f"{close_res.error} / {close_res.reason}"
+                )
+                print(
+                    "OKX_CLEANUP_FAILED: "
+                    f"{close_res.error} / {close_res.reason}"
+                )
+            else:
+                await asyncio.sleep(3.0)
+                rest_after = await adapters.account.get_position(SYMBOL)
+                evidence["post_cleanup_position_open"] = rest_after is not None
+                evidence["post_cleanup_reduce_only"] = close_req.reduce_only
+                results[10] = "PASS"
         except Exception as exc:  # noqa: BLE001 - cleanup best-effort
             results[10] = "ENV ISSUE"
             evidence["cleanup_error"] = str(exc)

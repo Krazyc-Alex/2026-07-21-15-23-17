@@ -29,6 +29,10 @@ jobs:
     timeout-minutes: 15
     env:
       XPR_PAPER_VALIDATION: "1"
+      # Demo 账户为双向持仓（runs 10-12: posSide=net → sCode=51010），
+      # harness 据此以 posSide=long 下单、以 sell+posSide=long 平仓。
+      # 产品契约（ADR-006 单向）不变，此处仅限定验证入口的账户模式。
+      XPR_OKX_POS_MODE: "long_short"
       XPR_OKX__API_KEY: ${{ secrets.OKX_DEMO_API_KEY }}
       XPR_OKX__API_SECRET: ${{ secrets.OKX_DEMO_API_SECRET }}
       XPR_OKX__API_PASSPHRASE: ${{ secrets.OKX_DEMO_API_PASSPHRASE }}

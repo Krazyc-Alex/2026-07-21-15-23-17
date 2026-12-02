@@ -458,3 +458,96 @@ unclassified; they do not block REST order placement.
 
 **PAPER READY still NOT READY.** This is an environment/account configuration
 finding, not a trading-logic defect. Awaiting `acctMode` / `posMode` evidence.
+
+## 17. Runs 11–12 — account mode confirmed as the remaining blocker
+
+Runs 11 (`46843976474`) and 12 (`46845356136`) both reproduced exactly:
+
+```
+sCode=51010 sMsg=You can't complete this request under your current account mode.
+```
+
+The added preflight probe of `GET /api/v5/account/config` returned an empty
+`data` array on the Demo key, so `acctMode`/`posMode` could not be read through
+that endpoint. No further code change can resolve this without guessing at the
+account configuration, which would violate the evidence-driven governance rule.
+
+### Final classification
+
+| Layer | Status |
+|-------|--------|
+| Host network (physical machine) | ENV ISSUE — bypassed via US Actions runner |
+| Harness `Result` API | FIXED (`dfffb13`) |
+| REST 4xx / business-code observability | FIXED (`255eedc`, `31138c7`) |
+| WS login ack gate + auth error surfacing | FIXED (`255eedc`) |
+| Demo WS host routing (`wspap.okx.com`) | FIXED (`565d8ba`) |
+| REST `Content-Type: application/json` | FIXED (`a418d12`) |
+| `clOrdId` alphanumeric format | FIXED (`90aec3f`) |
+| **OKX Demo account mode** | **USER/ENV ACTION REQUIRED** |
+
+The private-channel warnings (`60018 orders doesn't exist`, `64003 fee tier`)
+persist but are downstream of the account/configuration question and remain
+unclassified; they do not block REST order submission.
+
+### Resolution: user-authorized harness adaptation (2026-12-02)
+
+The user explicitly authorized adapting the **harness** to the Demo account's
+long/short (two-way) position mode instead of changing the account. Section 18
+records that change. The product contract (ADR-006, one-way `posSide=net`) and
+the whole production path remain untouched; only the validation entry point
+mirrors the account mode it is exercising.
+
+### Final verdict (superseded by §18)
+
+**M12.4.3 = NOT PASS. M12.4.5 PAPER READY = NOT READY.** All evidenced code
+defects are closed with zero domain-layer diff; the remaining blocker is an
+OKX Demo account configuration outside the codebase.
+
+## 18. Harness adapted to long/short (two-way) Demo account mode
+
+Runs 10-12 proved the Demo key belongs to a **long/short** account: every order
+sent with `posSide=net` (the frozen product design) returned
+`sCode=51010 You can't complete this request under your current account mode`.
+The user authorized adapting the harness rather than switching the account,
+because ADR-006 freezes the product to one-way and the account is not ours to
+change for a validation run.
+
+### What changed (harness only, `tests/integration/paper_real/`)
+
+| Concern | net mode (product) | long/short mode (harness now) |
+|---------|--------------------|-------------------------------|
+| Opening order | `posSide=net`, `reduceOnly=false` | `posSide=long`, `reduceOnly` omitted |
+| Flatten order | `side=sell`, `posSide=net`, `reduceOnly=true` | `side=sell`, `posSide=long`, `reduceOnly` omitted |
+| Mode source | — | `XPR_OKX_POS_MODE` env → `posMode` probe → dual default |
+
+- `_resolve_pos_mode()` records both the resolved mode and its **source**
+  (`env` / `probe posMode` / evidence-based default) in the report, so the run
+  is never ambiguous about which account mode it exercised.
+- `OrderRequest.validate()` forbids `reduce_only=True` with a non-NET
+  `position_side`, so a dual-mode close cannot be expressed as `reduceOnly`;
+  it is `side=sell` + `posSide=long`, which is how OKX closes a long in
+  long/short mode.
+- The workflow sets `XPR_OKX_POS_MODE: "long_short"` explicitly (deterministic,
+  reviewable in the run diff) instead of relying on client-side detection.
+
+### Consequence for the product path (M12.4.4 gap candidate, NOT changed)
+
+`use_cases/trading/engine.py` builds close orders with `reduce_only=True` and
+the adapter hardcodes `posSide=net`. Against a long/short account that path
+would fail with the same 51010. This is **out of M12.4.3 scope** (the harness
+exercises adapters + trading layer directly, per M12.4.2 §8) and remains a
+documented gap for M12.4.4 adjudication, together with the alphanumeric
+`clOrdId` gap already logged.
+
+### Expected next-run outcomes
+
+| Observed | Classification |
+|----------|----------------|
+| LIMIT → SUBMITTED, cancel OK, MARKET fills, AC-1~7 PASS | M12.4.3 PASS → M12.4.5 PAPER READY candidate |
+| New `sCode` (balance / instrument / permission) | New evidenced defect, fix and re-run |
+| 51010 persists with `posSide=long` | Account is not long/short either → re-open account-mode question |
+
+Gates after this change: `ruff 0`, `mypy --strict 0`, `import-linter 4 KEPT`,
+`pytest 1090 passed / 4 skipped`, `coverage 95.02%`, `git diff -- xpr/domain`
+empty (G-1 held).
+

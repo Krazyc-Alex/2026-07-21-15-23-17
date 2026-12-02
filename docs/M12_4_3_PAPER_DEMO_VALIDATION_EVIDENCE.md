@@ -659,3 +659,167 @@ will read `acctLv=2` and proceed straight to the closed loop.
 
 Gates unchanged: `ruff 0`, `mypy --strict 0`, `import-linter 4 KEPT`,
 `pytest 1090 passed / 4 skipped`, `git diff -- xpr/domain` empty.
+
+---
+
+## 21. Account mode switched (`acctLv` 1 → 2) via the OKX web UI
+
+`51070` (§20) is only liftable in the OKX web/app UI, and the switch had a
+precondition the API never reported: the Demo account carried an outstanding
+borrowing (`BTC` equity `-0.7683`, ≈ `$46k` liability), and OKX refuses any
+account-mode change while a debt exists.
+
+Resolution path (all done in the browser, no API):
+
+1. Trading page showed `切换账户模式并交易` instead of Buy/Sell → opened the
+   right-hand `账户模式设置` drawer.
+2. The drawer reported `您还未还清借币`. `/zh-hans/loan` and
+   `/zh-hans/trade-convert` both failed to redirect; `借币管理` showed
+   `暂无活期借币` (the debt was not an open *loan*, so no repayment button).
+3. Repaid by **buying 46,200 USDT of BTC** at market on the spot page
+   (≈ `0.7692 BTC`); a spot buy of the borrowed coin auto-covers the same-coin
+   liability. Assets page then showed `维持保证金率 无借币 / 借币金额 $0`,
+   `BTC` equity = balance = `0.7778`.
+4. Selected `合约模式` → `切换` → accepted the risk dialog (`立即切换`).
+5. Order button became `买入（做多）/ 卖出（做空）`; the `现货模式` tag on the
+   assets page disappeared.
+
+Confirmed by run 15:
+
+```
+OKX_ACCOUNT_MODE_BEFORE: {'acctLv': '2', 'posMode': 'net_mode',
+                          'perm': 'read_only,withdraw,trade', ...}
+```
+
+`51010` is gone permanently. Note the account ended up in `net_mode`, which is
+exactly the one-way mode ADR-006 requires — the §18 dual-mode harness override
+is now unnecessary but harmless (it resolves `net` from the probe).
+
+## 22. Runs 15–17 — four more real adapter defects, then a misleading green
+
+Each run peeled one envelope layer. All four are genuine adapter defects, fixed
+and pushed:
+
+| Run | Symptom | Root cause | Fix |
+|-----|---------|------------|-----|
+| 15 | Every `positions` message dropped: `字段 margin 缺失或为空` | Cross margin assigns no per-position margin, OKX returns `margin: ""` | `_parse_optional_decimal(...) or Decimal("0")` |
+| 15/16 | WS `60018 Subscribe failed` on all three channels | `orders`/`fills` subscriptions omitted `instType` | pass `inst_type` to all three |
+| 16 | WS `60012 Illegal request: {"op":"ping"}` | OKX heartbeat is **plain text** `ping`/`pong`, not JSON | `_send_text("ping")`, handle text before `json.loads` |
+| 17 | AC-3 reported PASS while `fills` was actually rejected | `subscribe` only sends; `event=error` arrives asynchronously | per-channel send + 0.6 s attribution window |
+
+Run 17 is the important one: it produced a **false green** on AC-3. `subscribe`
+is fire-and-forget, so a rejected channel still counted as subscribed and the
+failure only resurfaced later as an unattributable `AC-4 = ENV ISSUE`.
+
+## 23. Run 18 (`da229de`) — attribution worked, wrong code reported
+
+The per-channel attribution landed and named the culprit:
+
+```
+私有 WS 频道 fills 订阅失败（instType=SWAP）:
+60001: Your trading fee tier doesn't meet the requirement to access this channel.
+```
+
+`orders` and `positions` subscribed fine (and `positions` immediately pushed a
+snapshot); only `fills` was refused. The reported code was `60001`.
+
+## 24. Ground truth — direct Demo WS probe (no client code in the path)
+
+Rather than keep guessing from client-side logs, a throwaway workflow
+(`workflow_dispatch`, deleted afterwards) connected straight to
+`wss://wspap.okx.com/ws/v5/private`, logged in, and printed **raw frames** for
+every `instType` variant of `fills`.
+
+### 24.1 The error code is `64003`, not `60001`, and is instType-independent
+
+```
+LOGIN -> {"event":"login","msg":"","code":"0","connId":"e54fb05d"}
+SUB [{"channel":"fills","instType":"SWAP"}]  -> {"event":"error","code":"64003",
+     "msg":"Your trading fee tier doesn't meet the requirement to access this channel."}
+SUB [{"channel":"fills","instType":"ANY"}]   -> 64003 (identical message)
+SUB [{"channel":"fills"}]                    -> 64003 (identical message)
+SUB [{"channel":"fills","instType":"SPOT"}]  -> 64003 (identical message)
+SUB [{"channel":"fills","instType":"swap"}]  -> 64003 (identical message)
+SUB [{"channel":"fills","instType":"SWAP","instId":"XRP-USDT-SWAP"}] -> 64003
+```
+
+Six variants, one identical rejection. The gate is **not** a payload problem, so
+no `instType` juggling can clear it. (Note the code differs from the `60001`
+seen in run 18 — OKX returns both codes with the same wording for this gate,
+hence `_CHANNEL_ACCESS_DENIED_CODES = {"60001", "64003"}`.)
+
+Subscribing all three channels in a single batch confirms ordering is not the
+issue either: `orders` and `positions` still succeed while `fills` errors.
+
+### 24.2 Root cause: the Demo account has no fee tier
+
+```
+ACCOUNT {"acctLv":"2","posMode":"net_mode","perm":"read_only,withdraw,trade",
+         "feeTier":null,"level":"Lv1"}
+```
+
+`feeTier` is `null`. That is the whole story: the channel gate reads an account
+attribute that the Demo account does not have. Nothing in `xpr/` can change it.
+
+### 24.3 `orders` already carries the full fill facts
+
+A real 1-contract `XRP-USDT-SWAP` market order, with only `orders` subscribed:
+
+```
+ORDERS-PUSH {"state":"live",   "fillPx":"",       "fillSz":"0", "accFillSz":"0", "fee":"0"}
+ORDERS-PUSH {"state":"filled", "fillPx":"0.9376", "fillSz":"1", "avgPx":"0.9376",
+             "accFillSz":"1", "fee":"-0.04688", "feeCcy":"USDT",
+             "reduceOnly":"false", "posSide":"net", "tdMode":"cross"}
+```
+
+Every field needed to reconstruct a `Fill` (price, size, cumulative size, fee,
+reduce-only, position side) is present in the `orders` push.
+
+### 24.4 REST `/trade/fills` works on the same account
+
+```
+GET /api/v5/trade/fills?instType=SWAP  -> code=0, n=9
+```
+
+So fill *data* is available; only the **WS `fills` channel** is gated.
+
+### 24.5 Classification
+
+| Item | Verdict |
+|------|---------|
+| `fills` WS rejection | **ENV ISSUE** — account attribute (`feeTier=null`), not a code defect |
+| `orders` / `positions` WS | PASS — subscribe + snapshot verified |
+| `orders`-derived fills | VIABLE fallback — full fill facts verified in the push |
+| REST `/trade/fills` | VIABLE fallback — `code=0` |
+| ADR-023 (`fills` channel as fill source) | **NOT proven broken in LIVE** — a live account has a real `feeTier`, so the gate may not apply there |
+
+## 25. Code changes in this round
+
+Two real defects plus one diagnostic upgrade. No domain change (G-1 intact).
+
+| File | Change | Why |
+|------|--------|-----|
+| `xpr/adapters/okx/errors.py` | new `OKXChannelAccessDeniedError` (`channel`, `okx_code`, `retryable=False`) | separate "account attribute denied" from "our payload is wrong" (60018) |
+| `xpr/adapters/okx/private_ws.py` | `_subscriptions: dict[str, (instType, instId)]` + `_restore_subscriptions()` | reconnect used to replay the channel **name only**, dropping `instType` → every reconnect re-triggered `60018` |
+| `xpr/adapters/okx/private_ws.py` | denied channel rolled back from `_subscriptions` | otherwise each reconnect replays the rejected channel forever |
+| `xpr/adapters/okx/private_ws.py` | `subscribe_execution_events(allow_degraded=False)` now returns per-channel results | default stays fail-fast (missing `fills` breaks ADR-023 → must not silently degrade); validation may opt into degradation and record evidence |
+| `tests/integration/paper_real/…` | AC-3 uses `allow_degraded=True` and records per-channel outcome | previously the first rejection aborted the whole loop, so AC-4…AC-7 never ran — hiding the fact that the other channels are healthy |
+
+Gate status after this round:
+
+```
+ruff check                  All checks passed
+mypy --strict               0 errors (134 files)
+lint-imports                4 kept, 0 broken
+pytest                      1094 passed, 4 skipped
+git diff -- xpr/domain      empty
+```
+
+### 25.1 Repo hygiene issue found (unpinned `ruff`)
+
+`pyproject.toml` declares `ruff>=0.5.0` with no lock, and the local toolchain
+resolves to `0.16.0`, whose formatter wants to reflow 32 files — including
+files untouched by this milestone (`position_tracker.py`, `rest_client.py`).
+That is pre-existing drift, not introduced here, so no mass reformat was done.
+`ruff format --check` will therefore fail on this repo until `ruff` is pinned.
+Flagged for a separate decision; `ruff check` (lint rules) is clean.

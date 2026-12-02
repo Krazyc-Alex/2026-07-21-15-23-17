@@ -39,6 +39,7 @@ from xpr.adapters.okx.dto import (
 from xpr.adapters.okx.errors import (
     OKXAdapterError,
     OKXAuthenticationError,
+    OKXChannelAccessDeniedError,
     OKXNetworkError,
     OKXSignatureError,
     OKXWebSocketError,
@@ -68,6 +69,10 @@ _LOGIN_ACK_TIMEOUT = 10.0
 # 逐频道订阅后等待服务端 ack/error 的宽限（秒）。OKX 的 error 事件不带 arg，
 # 只能靠「发送后窗口期内是否出现 error」把失败归因到具体频道。
 _SUBSCRIBE_ACK_GRACE = 0.6
+# 私有频道「账户属性」准入拒绝的错误码：含义为「账户不具备访问该频道的资格」
+# （如 fills 要求费率等级），与报文参数无关。M12.4.3 探针在 Demo 账户
+# （feeTier=null / level=Lv1）上实测两个码均出现且文案相同。
+_CHANNEL_ACCESS_DENIED_CODES = frozenset({"60001", "64003"})
 
 
 def _noop(*_args: object, **_kwargs: object) -> None:
@@ -160,7 +165,9 @@ class OKXPrivateWebSocketClient:
 
         self._state = WSConnectionState.DISCONNECTED
         self._ws: ClientWebSocketResponse | None = None
-        self._subscriptions: set[str] = set()
+        # 频道 → (instType, instId)。重连必须**原样重放**订阅参数：OKX 的
+        # orders/fills/positions 均要求显式 instType，丢掉会返 60018（M12.4.3 实证）。
+        self._subscriptions: dict[str, tuple[str | None, str | None]] = {}
 
         self._on_order_update = on_order_update
         self._on_fill = on_fill
@@ -253,10 +260,18 @@ class OKXPrivateWebSocketClient:
         await self._ensure_connected()
         await self._ensure_authenticated()
         await self._rate_limiter.acquire(_PRIVATE_RATE_GROUP)
-        self._subscriptions.add(channel)
+        self._subscriptions[channel] = (
+            inst_type,
+            str(inst_id) if inst_id is not None else None,
+        )
         await self._subscribe_raw(channel, inst_type=inst_type, inst_id=inst_id)
 
-    async def subscribe_execution_events(self, *, inst_type: str = "SWAP") -> None:
+    async def subscribe_execution_events(
+        self,
+        *,
+        inst_type: str = "SWAP",
+        allow_degraded: bool = False,
+    ) -> dict[str, str | None]:
         """一次性订阅三个执行事件私有频道（逐频道校验订阅结果）。
 
         OKX 的 ``orders`` / ``fills`` / ``positions`` 三个私有频道**都要求显式
@@ -264,22 +279,64 @@ class OKXPrivateWebSocketClient:
         channel/parameters``（M12.4.3 run #15/#16 实证）。
 
         订阅是异步协议：``subscribe`` 只负责发送，服务端的 ``event=error`` 经由读循环
-        异步到达。仅在发送后即标记成功会掩盖真实失败（run #17 实证：fills 被
-        ``60001`` 拒绝后 AC-3 仍判 PASS，错误延迟到 AC-4 才以 ENV ISSUE 形式暴露）。
-        故此处逐频道发送 + 短暂等待，若期间收到 error 事件则立即指明频道抛错。
+        异步到达。仅在发送后即标记成功会掩盖真实失败（run #17 实证：fills 被拒后
+        AC-3 仍判 PASS，错误延迟到 AC-4 才以 ENV ISSUE 形式暴露）。故此处逐频道
+        发送 + 短暂等待，若期间收到 error 事件即归因到该频道。
+
+        拒绝分两类，处置不同：
+          - **账户属性拒绝**（``_CHANNEL_ACCESS_DENIED_CODES``）：如 Demo 账户
+            ``feeTier=null`` 导致 ``fills`` 被 64003 拒绝。换报文无用，重试无用。
+          - **报文/参数错误**（如 60018）：属我方缺陷，必须修，不得降级。
+
+        Args:
+            inst_type: 订阅的 ``instType``（默认 ``SWAP``）。
+            allow_degraded: 为 ``True`` 时，账户属性拒绝**不抛错**，而是把该频道记入
+                返回值的失败明细后继续订阅其余频道。生产路径必须保持默认 ``False``——
+                缺 ``fills`` 会破坏 ADR-023 的成交事实来源，宁可启动失败也不可静默
+                降级（资金安全优先）。
+
+        Returns:
+            频道 → 错误描述（成功为 ``None``）。``allow_degraded=False`` 时仅在全部
+            成功的情况下正常返回。
 
         Raises:
-            OKXWebSocketError: 某频道订阅被服务端拒绝。
+            OKXChannelAccessDeniedError: 某频道因账户属性被拒且 ``allow_degraded``
+                为 ``False``。
+            OKXWebSocketError: 某频道因报文/参数错误被拒。
         """
+        results: dict[str, str | None] = {}
         for channel in ("orders", "fills", "positions"):
             self._last_error = None
             await self.subscribe(channel, inst_type=inst_type)
             await asyncio.sleep(_SUBSCRIBE_ACK_GRACE)
-            if self._last_error is not None:
-                raise OKXWebSocketError(
-                    f"私有 WS 频道 {channel} 订阅失败（instType={inst_type}）: "
-                    f"{self._last_error}"
+            error = self._take_last_error()
+            if error is None:
+                results[channel] = None
+                continue
+            # 被拒频道从订阅集合回滚：否则每次重连都会重放它、再被拒一次。
+            self._subscriptions.pop(channel, None)
+            code, _, _msg = error.partition(": ")
+            if code in _CHANNEL_ACCESS_DENIED_CODES:
+                if allow_degraded:
+                    results[channel] = error
+                    _log.warning(
+                        "私有 WS 频道 %s 被账户属性拒绝（instType=%s）: %s",
+                        channel,
+                        inst_type,
+                        error,
+                    )
+                    continue
+                raise OKXChannelAccessDeniedError(
+                    f"私有 WS 频道 {channel} 不具备访问权限（instType={inst_type}）: "
+                    f"{error}",
+                    channel=channel,
+                    okx_code=code,
                 )
+            raise OKXWebSocketError(
+                f"私有 WS 频道 {channel} 订阅失败（instType={inst_type}）: {error}",
+                okx_code=code or None,
+            )
+        return results
 
     async def disconnect(self) -> None:
         """幂等关闭连接并停止所有任务（C9）。"""
@@ -381,8 +438,7 @@ class OKXPrivateWebSocketClient:
             # CONNECTED 门闩在 login ack 之后才置位：connect() 不会在认证完成前返回。
             self._set_state(WSConnectionState.CONNECTED)
             # 恢复既有订阅（重连场景；此时 login ack 已确认）。
-            for channel in list(self._subscriptions):
-                await self._subscribe_raw(channel)
+            await self._restore_subscriptions()
             self._heartbeat_task = asyncio.create_task(self._heartbeat_loop())
             if self._subscriptions:
                 self._set_state(WSConnectionState.SUBSCRIBED)
@@ -604,6 +660,30 @@ class OKXPrivateWebSocketClient:
         params = self._signer.sign_login(timestamp)
         await self._send({"op": "login", "args": [params]})
         await self._ensure_authenticated()
+
+    def _take_last_error(self) -> str | None:
+        """取出并清空最近一次事件错误（订阅校验用）。
+
+        独立成方法而非直接读 ``self._last_error``：在 ``self._last_error = None``
+        之后直接读取会被静态检查窄化为 ``None``，导致后续分支被判不可达。
+        """
+        error = self._last_error
+        self._last_error = None
+        return error
+
+    async def _restore_subscriptions(self) -> None:
+        """重放既有订阅（重连场景）。
+
+        必须原样重放 ``instType`` / ``instId``：OKX 的 ``orders`` / ``fills`` /
+        ``positions`` 缺 ``instType`` 即返 ``60018``（M12.4.3 实证）。此前只重放频道名，
+        导致任何一次断线重连都会让三个频道订阅全部失败。
+        """
+        for channel, (inst_type, inst_id) in list(self._subscriptions.items()):
+            await self._subscribe_raw(
+                channel,
+                inst_type=inst_type,
+                inst_id=Symbol(inst_id) if inst_id is not None else None,
+            )
 
     async def _subscribe_raw(
         self,

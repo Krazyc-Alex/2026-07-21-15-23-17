@@ -352,12 +352,22 @@ async def test_paper_demo_closed_loop() -> None:
 
         # AC-3: Private WS login + subscribe execution events
         await asyncio.wait_for(adapters.private_ws.connect(), timeout=CONNECT_TIMEOUT)
-        await asyncio.wait_for(
-            adapters.private_ws.subscribe_execution_events(),
+        # allow_degraded：Demo 账户 feeTier=null 时 fills 频道被 64003 拒绝（账户属性，
+        # 非报文缺陷，M12.4.3 探针实证六种 instType 变体同一错误）。此处采集逐频道
+        # 结果再判 AC-3，而不是在首个拒绝点中止整个闭环——中止会让 AC-4~AC-7 失去
+        # 运行机会，反而掩盖「其余频道订阅正常」这一事实。
+        sub_results = await asyncio.wait_for(
+            adapters.private_ws.subscribe_execution_events(allow_degraded=True),
             timeout=CONNECT_TIMEOUT,
         )
-        results[3] = "PASS"
-        evidence["private_ws"] = "login+subscribe OK"
+        evidence["private_ws_channels"] = {
+            ch: ("OK" if err is None else err) for ch, err in sub_results.items()
+        }
+        denied = sorted(ch for ch, err in sub_results.items() if err is not None)
+        results[3] = "PASS" if not denied else "ENV ISSUE"
+        evidence["private_ws"] = (
+            "login+subscribe OK" if not denied else f"denied: {','.join(denied)}"
+        )
 
         # AC-1: REST place LIMIT (far from market, will not fill) → SUBMITTED
         limit_req = OrderRequest(

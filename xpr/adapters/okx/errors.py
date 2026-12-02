@@ -131,3 +131,37 @@ class OKXWebSocketStateError(OKXWebSocketError):
 
     code = "OKX_WS_STATE"
     retryable = False
+
+
+class OKXChannelAccessDeniedError(OKXWebSocketError):
+    """私有频道被服务端按**账户属性**拒绝订阅（OKX 60001 / 64003）。
+
+    OKX 对部分私有频道设有准入要求。M12.4.3 探针实证：Demo 账户 ``feeTier`` 为
+    ``null``（``level=Lv1``），``fills`` 频道被拒并返回
+    ``Your trading fee tier doesn't meet the requirement to access this channel.``；
+    且该拒绝与报文**无关**——``instType`` 取 ``SWAP`` / ``ANY`` / 省略 / ``SPOT`` /
+    小写 ``swap`` / 追加 ``instId`` 六种变体返回同一错误。
+
+    因此必须与「我方参数错误」（60018）区分开：前者换频道报文无用，后者改报文可解。
+    不可重试 —— 重新订阅不会改变账户的费率等级。
+    """
+
+    code = "OKX_CHANNEL_ACCESS_DENIED"
+    retryable = False
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        channel: str,
+        okx_code: str | None = None,
+    ) -> None:
+        """初始化频道准入错误。
+
+        Args:
+            message: 人类可读错误描述。
+            channel: 被拒绝的频道名（``orders`` / ``fills`` / ``positions``）。
+            okx_code: 原始 OKX 错误码（60001 / 64003）。
+        """
+        self.channel = channel
+        super().__init__(message, okx_code=okx_code)

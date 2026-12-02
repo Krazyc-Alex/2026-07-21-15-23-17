@@ -18,8 +18,13 @@ import pytest
 from aiohttp import ClientSession, WSMsgType, web
 from aiohttp.test_utils import TestServer
 
+from xpr.adapters.okx import private_ws as private_ws_module
 from xpr.adapters.okx.dto import okx_ws_fill_to_domain
-from xpr.adapters.okx.errors import OKXAuthenticationError
+from xpr.adapters.okx.errors import (
+    OKXAuthenticationError,
+    OKXChannelAccessDeniedError,
+    OKXWebSocketError,
+)
 from xpr.adapters.okx.private_ws import OKXPrivateWebSocketClient
 from xpr.adapters.okx.rate_limiter import TokenBucketRateLimiter
 from xpr.adapters.okx.signer import OKXSigner
@@ -96,6 +101,9 @@ def _make_handler(behavior: dict) -> object:
     - received: 累积所有收到的客户端消息。
     - push_sample: ``{channel: [rows]}``，订阅该频道后立即推送样本数据（用于分发测试）。
     - push_ping_on_connect: 连接建立后立即发送 ``{"op":"ping"}``。
+    - reject_channels: ``{channel: (code, msg)}``，订阅该频道时回 ``event=error``。
+      OKX 的订阅错误事件**不带 arg**，无法从报文归因频道——客户端靠「发送后宽限窗口
+      内是否出现 error」归因，此处如实复现该协议行为（M12.4.3 实证）。
     """
 
     async def handler(request: web.Request) -> web.WebSocketResponse:
@@ -112,6 +120,12 @@ def _make_handler(behavior: dict) -> object:
                 if op == "subscribe":
                     arg = data["args"][0]
                     channel = arg["channel"]
+                    rejected = behavior.get("reject_channels", {}).get(channel)
+                    if rejected is not None:
+                        code, msg = rejected
+                        # 复现 OKX 真实报文：error 事件不带 arg。
+                        await ws.send_json({"event": "error", "code": code, "msg": msg})
+                        continue
                     await ws.send_json({"event": "subscribe", "arg": arg, "code": "0"})
                     sample = behavior.get("push_sample", {}).get(channel)
                     if sample is not None:
@@ -404,3 +418,83 @@ class TestPrivateWsContractIsolation:
         assert await _wait_until(lambda: len(store) >= 1)
         assert len(store) == 1
         assert isinstance(store[0][0], Fill)
+
+
+_FEE_TIER_MSG = (
+    "Your trading fee tier doesn't meet the requirement to access this channel."
+)
+
+
+@pytest.mark.unit
+class TestSubscribeExecutionEvents:
+    """逐频道订阅校验（M12.4.3：fills 频道被账户属性门禁）。"""
+
+    async def test_channel_access_denied_raises_typed_error(
+        self, monkeypatch: pytest.MonkeyPatch, server_and_client
+    ) -> None:
+        """64003 属账户属性拒绝 → 抛专用错误，且指明频道与 OKX 原始码。"""
+        monkeypatch.setattr(private_ws_module, "_SUBSCRIBE_ACK_GRACE", 0.02)
+        _server, client, behavior = server_and_client
+        behavior["reject_channels"] = {"fills": ("64003", _FEE_TIER_MSG)}
+        await client.connect()
+
+        with pytest.raises(OKXChannelAccessDeniedError) as info:
+            await client.subscribe_execution_events()
+        assert info.value.channel == "fills"
+        assert info.value.okx_code == "64003"
+        # 被拒频道必须从订阅集合回滚，否则每次重连都会重放它、再被拒一次。
+        assert "fills" not in client._subscriptions  # noqa: SLF001
+
+    async def test_allow_degraded_records_channel_and_continues(
+        self, monkeypatch: pytest.MonkeyPatch, server_and_client
+    ) -> None:
+        """allow_degraded=True：记录失败频道后继续订阅，其余频道仍建立。"""
+        monkeypatch.setattr(private_ws_module, "_SUBSCRIBE_ACK_GRACE", 0.02)
+        _server, client, behavior = server_and_client
+        behavior["reject_channels"] = {"fills": ("64003", _FEE_TIER_MSG)}
+        await client.connect()
+
+        results = await client.subscribe_execution_events(allow_degraded=True)
+
+        assert results["orders"] is None
+        assert results["positions"] is None
+        assert results["fills"] is not None
+        assert "64003" in str(results["fills"])
+        # positions 在 fills 之后仍被订阅成功。
+        assert set(client._subscriptions) == {"orders", "positions"}  # noqa: SLF001
+
+    async def test_param_error_is_not_degraded(
+        self, monkeypatch: pytest.MonkeyPatch, server_and_client
+    ) -> None:
+        """60018（报文/参数错误）即便 allow_degraded 也必须抛错，不得掩盖真缺陷。"""
+        monkeypatch.setattr(private_ws_module, "_SUBSCRIBE_ACK_GRACE", 0.02)
+        _server, client, behavior = server_and_client
+        behavior["reject_channels"] = {
+            "fills": ("60018", "Subscribe failed, wrong URL or channel/parameters")
+        }
+        await client.connect()
+
+        with pytest.raises(OKXWebSocketError) as info:
+            await client.subscribe_execution_events(allow_degraded=True)
+        assert not isinstance(info.value, OKXChannelAccessDeniedError)
+        assert info.value.okx_code == "60018"
+        assert "60018" in str(info.value)
+
+    async def test_restore_subscriptions_replays_inst_type(
+        self, server_and_client
+    ) -> None:
+        """重连重放必须带 instType —— 丢掉会返 60018（M12.4.3 实证）。"""
+        _server, client, behavior = server_and_client
+        await client.connect()
+        await client.subscribe("orders", inst_type="SWAP")
+        await _wait_received(behavior, op="subscribe")
+
+        await client._restore_subscriptions()  # noqa: SLF001
+        await _wait_received(behavior, min_count=2, op="subscribe")
+
+        resubscribes = [m for m in behavior["received"] if m.get("op") == "subscribe"]
+        assert len(resubscribes) >= 2
+        assert resubscribes[-1]["args"][0] == {
+            "channel": "orders",
+            "instType": "SWAP",
+        }

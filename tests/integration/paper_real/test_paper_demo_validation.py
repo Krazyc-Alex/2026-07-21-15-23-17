@@ -275,6 +275,49 @@ async def test_paper_demo_closed_loop() -> None:
         risk_gate=risk_gate,
         position_tracker=tracker,
     )
+
+    # === Preflight A0: 必须从空仓起跳（必须在 engine.start() 之前）===
+    # `TradingEngine.start()` 会在后台按 AccountPort 对账；若账户已有遗留持仓，
+    # `PositionTracker._lifecycle` 启动即被置为 OPEN，随后本轮开仓成交在
+    # `update_from_fill` 里 before == after → NONE，AC-5 永远拿不到 `PositionOpened`
+    # （run 20 实证：fills_received=2 但 position_opened_events=0）。
+    # A0 固定使用 `reduce_only + posSide=net`（ADR-006 单向持仓为产品契约）。
+    # 双向下单模式仅是为 Demo 账户做过的临时适配，若该模式仍生效，此处会以
+    # 下单失败快速报错，而不是静默跳过、让 AC-5 再次不可判定。
+    preflight_position = await adapters.account.get_position(SYMBOL)
+    if preflight_position is not None and preflight_position.is_open:
+        flatten_req = OrderRequest(
+            symbol=SYMBOL,
+            side=(
+                OrderSide.SELL
+                if preflight_position.side is PositionSide.LONG
+                else OrderSide.BUY
+            ),
+            order_type=OrderType.MARKET,
+            size=Quantity(preflight_position.size),
+            reduce_only=True,
+            leverage=cfg.trading.leverage,
+            margin_mode=MarginMode(cfg.trading.margin_mode),
+            td_mode=TradeMode(cfg.trading.margin_mode),
+            position_side=PositionSide.NET,
+            client_order_id=ClientOrderId(f"xprpaperf{_now_ms()}"),
+        )
+        flatten_res = await asyncio.wait_for(
+            adapters.order.place_order(flatten_req), timeout=CLEANUP_TIMEOUT
+        )
+        if isinstance(flatten_res, Failure):
+            pytest.fail(
+                "存在遗留持仓且平仓失败（本轮无法从空仓起跳）: "
+                f"{flatten_res.error} / {flatten_res.reason}"
+            )
+        await asyncio.sleep(3.0)
+        still_open = await adapters.account.get_position(SYMBOL)
+        if still_open is not None and still_open.is_open:
+            pytest.fail(
+                "遗留持仓平仓后仍为持仓状态，AC-5 的生命周期跃迁不可判定: "
+                f"size={still_open.size}"
+            )
+
     await engine.start()
 
     # --- Capture callbacks (real B/C pipeline) ---
@@ -431,7 +474,14 @@ async def test_paper_demo_closed_loop() -> None:
         evidence["fills_received"] = len(fills)
 
         # AC-5: lifecycle opened (PositionOpened emitted via derived fill)
+        # 必须轮询等待：`_on_fill` 里 `fills.append` 是同步的，而 `_process_fill` 是
+        # create_task 起的异步任务——AC-4 一返回就读事件存储会读到空（run 20 实证：
+        # fills_received>0 但 position_opened_events=0）。
+        deadline = asyncio.get_running_loop().time() + OBSERVE_TIMEOUT
         opened = await event_store.get_events_by_type("PositionOpened")
+        while not opened and asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(0.1)
+            opened = await event_store.get_events_by_type("PositionOpened")
         results[5] = "PASS" if opened else "ENV ISSUE"
         evidence["position_opened_events"] = len(opened)
 

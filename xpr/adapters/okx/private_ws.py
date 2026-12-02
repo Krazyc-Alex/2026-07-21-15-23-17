@@ -65,6 +65,9 @@ _PRIVATE_RATE_CAPACITY = 20
 _PRIVATE_RATE_REFILL = 10.0
 # OKX WS 协议要求 login 成功 ack 后才能订阅私有频道；等待 ack 的上限（秒）。
 _LOGIN_ACK_TIMEOUT = 10.0
+# 逐频道订阅后等待服务端 ack/error 的宽限（秒）。OKX 的 error 事件不带 arg，
+# 只能靠「发送后窗口期内是否出现 error」把失败归因到具体频道。
+_SUBSCRIBE_ACK_GRACE = 0.6
 
 
 def _noop(*_args: object, **_kwargs: object) -> None:
@@ -171,6 +174,9 @@ class OKXPrivateWebSocketClient:
         # 避免未登录订阅私有频道被 OKX 拒绝（60011 Please log in）。
         self._login_event = asyncio.Event()
         self._login_reason: str | None = None
+        # 最近一次服务端 error 事件原文（供订阅逐频道校验归因，见
+        # subscribe_execution_events）。
+        self._last_error: str | None = None
         self._read_task: asyncio.Task[None] | None = None
         self._connect_failure: OKXAdapterError | None = None
         self._lifecycle_task: asyncio.Task[None] | None = None
@@ -251,15 +257,29 @@ class OKXPrivateWebSocketClient:
         await self._subscribe_raw(channel, inst_type=inst_type, inst_id=inst_id)
 
     async def subscribe_execution_events(self, *, inst_type: str = "SWAP") -> None:
-        """一次性订阅三个执行事件私有频道。
+        """一次性订阅三个执行事件私有频道（逐频道校验订阅结果）。
 
         OKX 的 ``orders`` / ``fills`` / ``positions`` 三个私有频道**都要求显式
         ``instType``**；缺省时服务端返回 ``60018 Subscribe failed, wrong URL or
-        channel/parameters``（M12.4.3 run #15/#16 实证：orders/fills 未带 instType
-        时连续刷该错误）。故此处统一透传，不做「账户级频道可省略」的假设。
+        channel/parameters``（M12.4.3 run #15/#16 实证）。
+
+        订阅是异步协议：``subscribe`` 只负责发送，服务端的 ``event=error`` 经由读循环
+        异步到达。仅在发送后即标记成功会掩盖真实失败（run #17 实证：fills 被
+        ``60001`` 拒绝后 AC-3 仍判 PASS，错误延迟到 AC-4 才以 ENV ISSUE 形式暴露）。
+        故此处逐频道发送 + 短暂等待，若期间收到 error 事件则立即指明频道抛错。
+
+        Raises:
+            OKXWebSocketError: 某频道订阅被服务端拒绝。
         """
         for channel in ("orders", "fills", "positions"):
+            self._last_error = None
             await self.subscribe(channel, inst_type=inst_type)
+            await asyncio.sleep(_SUBSCRIBE_ACK_GRACE)
+            if self._last_error is not None:
+                raise OKXWebSocketError(
+                    f"私有 WS 频道 {channel} 订阅失败（instType={inst_type}）: "
+                    f"{self._last_error}"
+                )
 
     async def disconnect(self) -> None:
         """幂等关闭连接并停止所有任务（C9）。"""
@@ -480,6 +500,8 @@ class OKXPrivateWebSocketClient:
         event = payload.get("event")
         code = payload.get("code")
         if event == "error":
+            # 记录原始错误：订阅校验需要在不中断连接的前提下读到它（60018/60001 等）。
+            self._last_error = f"{code}: {payload.get('msg', '')}"
             raise OKXWebSocketError(
                 f"私有 WS 事件错误 {code}: {payload.get('msg', '')}"
             )

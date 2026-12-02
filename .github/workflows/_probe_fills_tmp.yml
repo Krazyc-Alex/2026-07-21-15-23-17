@@ -1,7 +1,5 @@
-# 临时诊断 workflow（M12.4.3 fills 频道 60001）—— 用完即删，不进产品仓库。
-# 目的：在海外 Runner 上直连 OKX Demo 私有 WS，穷举 fills 订阅变体并打印原始报文，
-#      确认 60001 是服务端准入限制还是 payload 问题。
-name: _probe fills channel (tmp)
+# 临时诊断 workflow（M12.4.3 orders/fills 探针）—— 用完即删，不进产品仓库。
+name: _probe orders fills (tmp)
 
 on:
   workflow_dispatch:
@@ -29,65 +27,5 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
           pip install aiohttp
-      - name: Probe fills subscription variants
-        run: |
-          cat > /tmp/probe.py <<'PY'
-          import asyncio, json, time
-          import aiohttp
-          from xpr.adapters.okx.signer import OKXSigner
-          from xpr.infrastructure.config.secrets import EnvSecretProvider
-
-          URL = "wss://wspap.okx.com/ws/v5/private"
-
-          async def drain(ws, dur):
-              out = []
-              end = time.monotonic() + dur
-              while True:
-                  remain = end - time.monotonic()
-                  if remain <= 0:
-                      return out
-                  try:
-                      msg = await ws.receive(timeout=remain)
-                  except asyncio.TimeoutError:
-                      return out
-                  if msg.type == aiohttp.WSMsgType.TEXT:
-                      out.append(msg.data[:400])
-                  elif msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.CLOSE):
-                      out.append("<CLOSED>")
-                      return out
-
-          async def run(session, label, templates):
-              signer = OKXSigner(EnvSecretProvider(), simulated=1)
-              async with session.ws_connect(URL, headers={"x-simulated-trading": "1"}) as ws:
-                  await ws.send_str(json.dumps({"op": "login", "args": [signer.sign_login(str(int(time.time())))]}))
-                  pre = await drain(ws, 2.0)
-                  print(f"[{label}] LOGIN -> {pre}", flush=True)
-                  for args in templates:
-                      await ws.send_str(json.dumps({"op": "subscribe", "args": args}))
-                      got = await drain(ws, 1.5)
-                      print(f"[{label}] SUB {json.dumps(args)} -> {got}", flush=True)
-
-          async def main():
-              async with aiohttp.ClientSession() as session:
-                  await run(session, "A-only-fills", [[{"channel": "fills", "instType": "SWAP"}]])
-                  await run(session, "B-product-order", [
-                      [{"channel": "orders", "instType": "SWAP"}],
-                      [{"channel": "fills", "instType": "SWAP"}],
-                      [{"channel": "positions", "instType": "SWAP"}],
-                  ])
-                  await run(session, "C-fills-variants", [
-                      [{"channel": "fills", "instType": "ANY"}],
-                      [{"channel": "fills"}],
-                      [{"channel": "fills", "instType": "SPOT"}],
-                      [{"channel": "fills", "instType": "swap"}],
-                      [{"channel": "fills", "instType": "SWAP", "instId": "XRP-USDT-SWAP"}],
-                  ])
-                  await run(session, "D-batch", [[
-                      {"channel": "orders", "instType": "SWAP"},
-                      {"channel": "fills", "instType": "SWAP"},
-                      {"channel": "positions", "instType": "SWAP"},
-                  ]])
-
-          asyncio.run(main())
-          PY
-          python /tmp/probe.py
+      - name: Run probe
+        run: python scripts/_probe_orders_fills_tmp.py

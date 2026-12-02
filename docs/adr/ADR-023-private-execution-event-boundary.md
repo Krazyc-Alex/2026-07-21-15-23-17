@@ -1,6 +1,6 @@
 # ADR-023: Private Execution Event Boundary
 
-- 状态：Accepted
+- 状态：Accepted（**被 ADR-024 部分修订**：Decision 5-B 的成交来源与 Decision 6 的 `fills` 订阅集已改；Decision 1/2/3/4 继续有效）
 - 日期：2026-08-08
 - 关联：ADR-017（Trading Engine 职责边界）、ADR-022（Execution Readiness Boundary，§4/§5/§8）、M12.3.2 证据（`docs/M12_3_2_ORDER_LIFECYCLE_EVIDENCE.md`）、`docs/M12_3_2_ORDER_LIFECYCLE_BOUNDARY.md`（M12.3.2-A Contract Freeze）
 

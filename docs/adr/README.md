@@ -29,6 +29,7 @@
 | [ADR-021](ADR-021-position-quantity-unit-contract.md) | Position Quantity Unit Contract | Accepted | 2026-07-30 |
 | [ADR-022](ADR-022-execution-readiness-boundary.md) | Execution Readiness Boundary | Accepted | 2026-08-07 |
 | [ADR-023](ADR-023-private-execution-event-boundary.md) | Private Execution Event Boundary | Accepted | 2026-08-08 |
+| [ADR-024](ADR-024-fill-derivation-from-orders.md) | Fill Derivation from the Orders Channel | Accepted | 2026-12-02 |
 
 ## 规则
 

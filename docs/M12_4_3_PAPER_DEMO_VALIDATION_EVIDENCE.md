@@ -429,3 +429,32 @@ persist and remain to be classified after the REST loop passes.
 
 **PAPER READY still NOT READY.** Run 10 is the first attempt with an OKX-legal
 client order ID; it should either reach SUBMITTED or expose the next real code.
+
+## 16. Run 10 (46843115582) — account mode rejected the order (51010)
+
+With an OKX-legal `clOrdId`, the envelope parser surfaced the next layer:
+
+```
+OKX 业务错误 1: All operations failed
+| sCode=51010 sMsg=You can't complete this request under your current account mode.
+```
+
+`51010` here is an **account-mode** rejection, not an instrument/parameter bug.
+The frozen design requires single-direction (net) positions (ADR-006), so the
+harness must not silently switch `posSide` to long/short. Instead, a preflight
+probe of `GET /api/v5/account/config` was added to the harness so the next run
+reports `acctMode` / `posMode` alongside the failure. That will allow an
+explicit decision: either configure the Demo account to the required mode, or
+authorize a documented contract change.
+
+The private-channel warnings (`60018`, `64003`) remain unchanged and are still
+unclassified; they do not block REST order placement.
+
+### Gate result (after preflight probe)
+
+`ruff 0` · `pytest 1090 passed, 4 skipped` · domain diff empty.
+
+### Verdict
+
+**PAPER READY still NOT READY.** This is an environment/account configuration
+finding, not a trading-logic defect. Awaiting `acctMode` / `posMode` evidence.

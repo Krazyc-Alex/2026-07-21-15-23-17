@@ -219,6 +219,21 @@ async def test_paper_demo_closed_loop() -> None:
         results[3] = "PASS"
         evidence["private_ws"] = "login+subscribe OK"
 
+        # Preflight: 记录 OKX 账户模式，便于分类 51010（账户模式不支持）。
+        # 系统冻结设计为单向持仓（ADR-006），不在此动态适配 posSide。
+        rest_probe = getattr(adapters.order, "_request_json", None)
+        if rest_probe is not None:
+            acct_res = await rest_probe(
+                "GET", "/api/v5/account/config", endpoint_group="account"
+            )
+            if not isinstance(acct_res, Failure):
+                acct_rows = acct_res.value.get("data") or []
+                if acct_rows:
+                    evidence["okx_account_mode"] = {
+                        "acctMode": acct_rows[0].get("acctMode"),
+                        "posMode": acct_rows[0].get("posMode"),
+                    }
+
         # AC-1: REST place LIMIT (far from market, will not fill) → SUBMITTED
         limit_req = OrderRequest(
             symbol=SYMBOL,

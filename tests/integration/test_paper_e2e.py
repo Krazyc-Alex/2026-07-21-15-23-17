@@ -78,11 +78,11 @@ def test_paper_e2e_registers_ports_and_simulated(monkeypatch: pytest.MonkeyPatch
     # handler 后**意图性地**连接私有执行事件 WS —— 这是对 M7「启动零网络」旧约定的
     # 合理演进（私有执行事件流属启动阶段必备连接）。该连接经 B-5 韧性包裹：连接失败
     # 仅记 warning、不阻断启动（见上方 captured log）。
-    # 断言：启动阶段**唯一的**网络握手是私有 WS（模拟盘 brokerId=okxpaper），
+    # 断言：启动阶段**唯一的**网络握手是 OKX Demo 私有 WS（wspap.okx.com），
     # 不得有任何订单 / REST 私有接口请求或真实成交（Paper 绝不真实下单）。
     assert len(recorded) == 1
     assert "ws/v5/private" in recorded[0]
-    assert "brokerId=okxpaper" in recorded[0]
+    assert "wspap.okx.com" in recorded[0]
 
     # 三端口已注册
     assert bs.container.has(OrderPort) is True

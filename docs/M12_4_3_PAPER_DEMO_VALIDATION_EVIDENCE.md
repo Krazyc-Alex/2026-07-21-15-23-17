@@ -273,3 +273,50 @@ superseded by two **evidenced adapter defects** (observability + login ordering)
 Neither touches trading logic. **PAPER READY remains NOT READY** until a re-run on
 the US runner either completes the closed loop or surfaces the real OKX error
 code/msg for classification.
+
+## 12. Run 6 (46838762458) — Demo credentials were sent to the LIVE WS domain
+
+Run 6 used head `255eedc` (the observability/login-ack fixes) and failed at
+`connect()` with:
+
+```
+_privateWebSocketClient._read_loop() done ... ConnectionError('私有 WS 连接被对端关闭')
+xpr.adapters.okx.errors.OKXNetworkError: 私有 WS 连接建立失败
+```
+
+With the new ack gate, `connect()` can no longer return before login succeeds;
+the observed failure therefore means **no login ack arrived**. Root cause found
+in configuration, corroborated by OKX's documented environment routing:
+
+| Environment | REST | WebSocket private |
+|-------------|------|-------------------|
+| Live | `www.okx.com` + no demo header | `wss://ws.okx.com:8443/ws/v5/private` |
+| Demo | `www.okx.com` + `x-simulated-trading: 1` | `wss://wspap.okx.com:8443/ws/v5/private` |
+
+`deploy/config/paper.yaml` pointed at `ws.okx.com:8443/...?brokerId=okxpaper`
+—— the **live** WS host. Demo credentials were consequently validated against
+the live environment: login never acked, and the old (ungated) code then emitted
+private-channel subscribes that OKX rejected with `60011 Please log in`. This
+also explains why refreshing the secrets changed nothing.
+
+### Fix (fund-safety isolation)
+
+- `deploy/config/paper.yaml` — both WS URLs now use the official Demo domain
+  `wspap.okx.com:8443` with `brokerId=9999`.
+- `xpr/adapters/okx/factory.py` — `_derive_demo_ws_url()` forces the Demo host
+  whenever `simulated == 1`, so a misconfigured paper YAML can never route Demo
+  credentials to the live WS endpoint. Caller config is not mutated.
+- `tests/integration/test_paper_e2e.py` — paper-startup assertion now expects
+  `wspap.okx.com` instead of the obsolete `brokerId=okxpaper` marker.
+
+### Gate result (after fix)
+
+`ruff 0` · `mypy --strict xpr: 0 issues / 134 files` · `import-linter 4 KEPT` ·
+`pytest 1087 passed, 4 skipped` · `coverage 95.00%` · domain diff empty.
+
+### Verdict
+
+**PAPER READY still NOT READY.** The Demo-vs-live WS routing defect is now fixed
+and will be re-verified on the US runner. The REST `HTTP 400` business code/msg
+remains unclassified because run 6 never reached order placement; the new 4xx
+envelope parser will surface it on the next run.

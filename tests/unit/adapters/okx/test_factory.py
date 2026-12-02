@@ -70,6 +70,27 @@ async def test_input_config_not_mutated() -> None:
         await adapters.session.close()
 
 
+async def test_paper_derives_demo_ws_host() -> None:
+    """模拟盘 WS 必须纠正到 wspap.okx.com（M12.4.3 Demo 登录根因）。"""
+    cfg = OKXConfig(
+        ws_public_url="wss://ws.okx.com:8443/ws/v5/public?brokerId=okxpaper",
+        ws_private_url="wss://ws.okx.com:8443/ws/v5/private?brokerId=okxpaper",
+    )
+    paper = build_okx_adapters(cfg, EnvSecretProvider({}), RuntimeMode.PAPER)
+    live = build_okx_adapters(cfg, EnvSecretProvider({}), RuntimeMode.LIVE)
+    try:
+        assert paper.ws._config.ws_public_url.startswith("wss://wspap.okx.com:8443/")
+        assert paper.private_ws._config.ws_private_url.startswith(
+            "wss://wspap.okx.com:8443/"
+        )
+        assert live.ws._config.ws_public_url.startswith("wss://ws.okx.com:8443/")
+        assert live.private_ws._config.ws_private_url.startswith("wss://ws.okx.com:8443/")
+        assert cfg.ws_private_url.startswith("wss://ws.okx.com:8443/")
+    finally:
+        await paper.session.close()
+        await live.session.close()
+
+
 async def test_default_instrument_id_is_xrp() -> None:
     """缺省交易标的为 XRP-USDT-SWAP 永续（单一标的约束）。"""
     adapters = build_okx_adapters(OKXConfig(), EnvSecretProvider({}), RuntimeMode.PAPER)

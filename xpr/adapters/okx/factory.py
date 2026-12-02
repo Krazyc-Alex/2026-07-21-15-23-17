@@ -21,6 +21,7 @@ C9（WebSocket 生命周期由 bootstrap 统一关闭）。
 from __future__ import annotations
 
 from dataclasses import dataclass
+from urllib.parse import urlsplit, urlunsplit
 
 import aiohttp
 
@@ -74,6 +75,24 @@ def _derive_simulated(mode: RuntimeMode) -> int:
     return 0 if mode is RuntimeMode.LIVE else 1
 
 
+def _derive_demo_ws_url(url: str, simulated: int) -> str:
+    """模拟盘 WS 必须走 OKX Demo 独立域名 ``wspap.okx.com``。
+
+    OKX REST 以同一 host + ``x-simulated-trading: 1`` 头区分环境；WS 则以**独立域名**
+    区分（实盘 ``ws.okx.com`` / 模拟盘 ``wspap.okx.com``）。若 paper 配置误写实盘域名
+    （即便带旧的 ``brokerId=okxpaper`` 参数），Demo 凭证会被当作实盘凭证校验，
+    login 无 ack、私有频道订阅返回 60011（M12.4.3 实证）。此处在组合根按运行模式
+    强制纠正 host，属资金安全隔离，不改变调用方配置对象。
+    """
+    if simulated != 1:
+        return url
+    parts = urlsplit(url)
+    if parts.hostname not in ("ws.okx.com", "www.okx.com"):
+        return url
+    netloc = parts.netloc.replace(parts.hostname, "wspap.okx.com", 1)
+    return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+
+
 def build_okx_adapters(
     config: OKXConfig,
     secrets: SecretProvider,
@@ -98,8 +117,15 @@ def build_okx_adapters(
     Returns:
         ``OKXAdapters``：含三端口 + ws/session 句柄。
     """
-    # 运行模式 → OKX simulated 标志；派生副本不污染入参。
-    okx_config = config.model_copy(update={"simulated": _derive_simulated(mode)})
+    # 运行模式 → OKX simulated 标志 + Demo WS 域名；派生副本不污染入参。
+    simulated = _derive_simulated(mode)
+    okx_config = config.model_copy(
+        update={
+            "simulated": simulated,
+            "ws_public_url": _derive_demo_ws_url(config.ws_public_url, simulated),
+            "ws_private_url": _derive_demo_ws_url(config.ws_private_url, simulated),
+        }
+    )
 
     session = aiohttp.ClientSession()
     # ADR-022 P0-2（M12.3.1）：打通此前 dead end —— 将运行模式派生的 simulated 标志

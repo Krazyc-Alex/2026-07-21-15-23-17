@@ -6,8 +6,10 @@ environment: paper
 
 okx:
   simulated: 1
-  ws_public_url: "wss://ws.okx.com:8443/ws/v5/public?brokerId=okxpaper"
-  ws_private_url: "wss://ws.okx.com:8443/ws/v5/private?brokerId=okxpaper"
+  # OKX Demo Trading 使用独立 WS 域名 wspap.okx.com（REST 仍是同一 host + 模拟盘头）。
+  # 历史配置误用 ws.okx.com?brokerId=okxpaper，会被当作实盘凭证校验（60011）。
+  ws_public_url: "wss://wspap.okx.com:8443/ws/v5/public?brokerId=9999"
+  ws_private_url: "wss://wspap.okx.com:8443/ws/v5/private?brokerId=9999"
 
 trading:
   leverage: 3

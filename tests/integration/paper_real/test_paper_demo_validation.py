@@ -535,7 +535,14 @@ async def test_paper_demo_closed_loop() -> None:
             else:
                 await asyncio.sleep(3.0)
                 rest_after = await adapters.account.get_position(SYMBOL)
-                evidence["post_cleanup_position_open"] = rest_after is not None
+                # 按真实开仓判定：OKX 平仓后仍会返回 pos=0 的行，`is not None`
+                # 会把「已平」误报成「仍持仓」（run 20/21 evidence 实证）。
+                evidence["post_cleanup_position_open"] = bool(
+                    rest_after is not None and rest_after.is_open
+                )
+                evidence["post_cleanup_position_size"] = (
+                    str(rest_after.size) if rest_after is not None else "0"
+                )
                 evidence["post_cleanup_reduce_only"] = close_req.reduce_only
                 results[10] = "PASS"
         except Exception as exc:  # noqa: BLE001 - cleanup best-effort

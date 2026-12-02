@@ -354,3 +354,33 @@ classified after the REST path passes.
 
 **PAPER READY still NOT READY.** Next run must show a successfully SUBMITTED
 LIMIT order; only then can cancel/MARKET/fill/lifecycle/positions be classified.
+
+## 14. Run 8 (46841094519) — 50006 resolved; next envelope layer exposed code 1
+
+The `application/json` fix worked: `50006` is gone. The harness now reaches the
+OKX business layer and fails with:
+
+```
+place LIMIT failed: OKX 业务错误 1: All operations failed / All operations failed
+```
+
+`code=1` is a generic OKX envelope; the per-item reason is carried in
+`data[].sCode` / `data[].sMsg`, which `_request_json` was discarding on the
+`code != 0` path. Fix: preserve those fields in both the error message and
+`Failure.reason`, with a truncated raw-body fallback when no per-item code is
+present. No trading-logic change; signature path unchanged.
+
+The private-channel warnings persist and remain unclassified:
+`60018 Subscribe failed, wrong URL or channel:orders doesn't exist` and
+`64003 Your trading fee tier doesn't meet the requirement to access this
+channel`. They do not block REST order placement.
+
+### Gate result (after fix)
+
+`ruff 0` · `mypy --strict xpr: 0 issues / 134 files` · `import-linter 4 KEPT` ·
+`pytest 1089 passed, 4 skipped` · `coverage 95.02%` · domain diff empty.
+
+### Verdict
+
+**PAPER READY still NOT READY.** Run 9 must reveal the underlying `sCode`
+(e.g. balance / permission / instrument parameter) before any further fix.

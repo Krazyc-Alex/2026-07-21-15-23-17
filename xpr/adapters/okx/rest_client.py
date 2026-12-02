@@ -294,14 +294,39 @@ class OKXRestClient(OrderPort, AccountPort):
 
             code = str(payload.get("code", ""))
             if code != "0":
+                err_msg = str(payload.get("msg", "") or "")
+                # OKX 顶层 code=1（All operations failed）时，逐项真实原因在
+                # data[].sCode/sMsg；此前被丢弃，无法区分余额/权限/参数
+                # （M12.4.3 真实 Demo 实证）。此处保留到 reason 供分类。
+                data_details: list[str] = []
+                raw_data = payload.get("data")
+                if isinstance(raw_data, list):
+                    for item in raw_data:
+                        if not isinstance(item, dict):
+                            continue
+                        s_code = item.get("sCode") or item.get("errorCode")
+                        s_msg = item.get("sMsg") or item.get("errorMessage")
+                        if s_code is not None or s_msg:
+                            data_details.append(f"sCode={s_code} sMsg={s_msg}")
+                detail = err_msg
+                if data_details:
+                    joined = "; ".join(data_details)
+                    detail = f"{detail} | {joined}" if detail else joined
+                elif raw_text and raw_text.strip() not in ("", "{}"):
+                    # 兜底：data 无逐项错误码时附原始 body 片段，避免再次盲诊。
+                    raw_snippet = raw_text[:500]
+                    if raw_snippet not in detail:
+                        detail = (
+                            f"{detail} | raw={raw_snippet}"
+                            if detail
+                            else f"raw={raw_snippet}"
+                        )
                 err_cls = classify(code) or OKXUnknownError
-                last_error = err_cls(
-                    f"OKX 业务错误 {code}: {payload.get('msg', '')}", okx_code=code
-                )
+                last_error = err_cls(f"OKX 业务错误 {code}: {detail}", okx_code=code)
                 if attempt < self._max_retries and last_error.retryable:
                     await asyncio.sleep(self._backoff(attempt))
                     continue
-                return self._fail(last_error, payload.get("msg", "") or f"OKX 业务错误 {code}")
+                return self._fail(last_error, detail or f"OKX 业务错误 {code}")
 
             return Success(payload)
 

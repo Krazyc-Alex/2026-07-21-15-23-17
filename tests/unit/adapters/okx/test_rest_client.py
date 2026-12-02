@@ -225,6 +225,30 @@ class TestPlaceOrder:
             assert isinstance(result, Success)
             assert seen == ["application/json"]
 
+    async def test_business_error_preserves_data_scode(self) -> None:
+        """顶层 code=1 时 data[].sCode/sMsg 必须保留（M12.4.3 实证缺口）。"""
+
+        async def handler(request: web.Request) -> web.Response:
+            return web.json_response(
+                {
+                    "code": "1",
+                    "msg": "All operations failed",
+                    "data": [
+                        {
+                            "clOrdId": "c1",
+                            "sCode": "51020",
+                            "sMsg": "insufficient balance",
+                        }
+                    ],
+                }
+            )
+
+        async with _client_for(handler) as client:
+            result = await client.place_order(_sample_request())
+            assert isinstance(result, Failure)
+            assert "51020" in result.reason
+            assert "insufficient balance" in result.reason
+
     async def test_retry_exhaustion_returns_failure(self) -> None:
         state = {"n": 0}
 

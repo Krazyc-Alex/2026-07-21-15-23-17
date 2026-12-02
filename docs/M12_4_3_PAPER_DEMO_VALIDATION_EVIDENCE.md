@@ -823,3 +823,71 @@ files untouched by this milestone (`position_tracker.py`, `rest_client.py`).
 That is pre-existing drift, not introduced here, so no mass reformat was done.
 `ruff format --check` will therefore fail on this repo until `ruff` is pinned.
 Flagged for a separate decision; `ruff check` (lint rules) is clean.
+
+---
+
+## 26. Run 19 (`421b8a9`) — full AC report, failure narrowed to `fills` only
+
+`46902153618`, head `421b8a9`. Account preflight now clean on the first read
+(no switch attempt needed):
+
+```
+OKX_ACCOUNT_MODE_BEFORE: {'acctLv': '2', 'posMode': 'net_mode',
+                          'perm': 'read_only,withdraw,trade',
+                          'uid': '202611076301463552'}
+OKX_POS_MODE_USED: net (source=probe posMode)
+```
+
+Full classification:
+
+```
+{
+  "AC-1":  "PASS",        // LIMIT order accepted → SUBMITTED
+  "AC-2":  "PASS",        // cancel accepted
+  "AC-3":  "ENV ISSUE",   // fills channel denied (64003, feeTier=null)
+  "AC-4":  "ENV ISSUE",   // no WS fill delivery (consequence of AC-3)
+  "AC-5":  "ENV ISSUE",   // no PositionOpened (consequence of AC-3)
+  "AC-6":  "PASS",        // positions channel projection established over WS
+  "AC-7":  "PASS",        // REST position == WS projection
+  "AC-8":  "P2 GAP",
+  "AC-9":  "P2 GAP",
+  "AC-10": "PASS",        // flatten cleanup
+  "AC-11": "PASS"         // WS disconnect + session close
+}
+```
+
+The gate then stopped on the first non-PASS P0/P1 item:
+
+```
+AssertionError: AC-3 = ENV ISSUE (P0/P1 must PASS for PAPER READY)
+```
+
+### 26.1 What this run actually proves
+
+This is the first run where the **WS execution-event path is genuinely
+exercised end to end**, and it works for two of the three channels:
+
+- `orders` accepted, real LIMIT placed (`AC-1`) and cancelled (`AC-2`).
+- `positions` channel pushed a real snapshot and the `PositionTracker`
+  projection was created from it (`AC-6` PASS) — this is the C-phase
+  `update_projection` path under real market data.
+- REST reconciliation agreed with the WS projection (`AC-7` PASS).
+- Cleanup flattened the position (`AC-10`) and shutdown was clean (`AC-11`).
+
+Only the three `fills`-dependent items are unresolved, and they are all the same
+single root cause: `feeTier=null` on the Demo account (§24.2).
+
+### 26.2 The admission rule contradicts its own contract
+
+The assert reads:
+
+```python
+# P0/P1 admission (M12.4.2 §5.2): all must PASS (or proven ENV ISSUE non-defect).
+for ac in (1, 2, 3, 4, 5, 6, 7, 10, 11):
+    assert results.get(ac) == "PASS", ...
+```
+
+The comment admits "proven ENV ISSUE non-defect", the code does not. With §24
+now supplying the proof, whether AC-3/4/5 may be admitted as ENV ISSUE is an
+**adjudication item**, not a code change to be made unilaterally — it decides
+whether M12.4.5 is PAPER READY.

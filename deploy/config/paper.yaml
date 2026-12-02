@@ -8,8 +8,11 @@ okx:
   simulated: 1
   # OKX Demo Trading 使用独立 WS 域名 wspap.okx.com（REST 仍是同一 host + 模拟盘头）。
   # 历史配置误用 ws.okx.com?brokerId=okxpaper，会被当作实盘凭证校验（60011）。
-  ws_public_url: "wss://wspap.okx.com:8443/ws/v5/public?brokerId=9999"
-  ws_private_url: "wss://wspap.okx.com:8443/ws/v5/private?brokerId=9999"
+  # M12.4.3 实证：`:8443` + `?brokerId=9999` 组合会被 Demo WS 拒绝 ——
+  #   ping 返回 60012 Illegal request、订阅返回 60018 wrong URL/parameters、60001 权限不足。
+  # 官方文档模拟盘地址不带端口（443）也不带 brokerId，严格照抄。
+  ws_public_url: "wss://wspap.okx.com/ws/v5/public"
+  ws_private_url: "wss://wspap.okx.com/ws/v5/private"
 
 trading:
   leverage: 3

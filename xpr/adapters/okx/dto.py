@@ -510,7 +510,11 @@ def okx_position_to_domain(pos: dict[str, str]) -> Position:
     lever_raw = pos.get("lever")
     leverage = int(lever_raw) if lever_raw not in (None, "") else 1
 
-    margin = _parse_decimal(pos.get("margin"), field="margin")
+    # 全仓（cross）模式不分配仓位级保证金，OKX 返回 ``margin=""``；逐仓才有值。
+    # 该字段不参与风控判定（风控用账户级 MMR），缺失时按 0 兜底而非抛异常，
+    # 否则 acctLv=2 合约模式下任何全仓仓位都会让整条 positions/WS 消息被丢弃
+    # （M12.4.3 实证：私有 WS 连续 639 条 "字段 margin 缺失或为空"）。
+    margin = _parse_optional_decimal(pos.get("margin")) or Decimal("0")
     unrealized_pnl = _parse_optional_decimal(pos.get("upl")) or Decimal("0")
     liquidation_price = _parse_optional_price(pos.get("liqPx"))
 

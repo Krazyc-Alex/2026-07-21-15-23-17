@@ -53,3 +53,5 @@ jobs:
 
       - name: Run M12.4.3 minimal closed loop
         run: pytest tests/integration/paper_real/test_paper_demo_validation.py -v -s
+
+ 

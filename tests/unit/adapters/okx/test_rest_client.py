@@ -6,7 +6,9 @@
 
 from __future__ import annotations
 
+import json
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from decimal import Decimal
 
 import aiohttp
@@ -224,6 +226,26 @@ class TestPlaceOrder:
             result = await client.place_order(_sample_request())
             assert isinstance(result, Success)
             assert seen == ["application/json"]
+
+    async def test_default_client_order_id_is_okx_safe(self) -> None:
+        """OKX clOrdId 仅允许字母数字且 ≤32 位（51000，M12.4.3 实证）。"""
+        captured: dict[str, str] = {}
+
+        async def handler(request: web.Request) -> web.Response:
+            body = json.loads(await request.text())
+            cl_oid = body["clOrdId"]
+            captured["clOrdId"] = cl_oid
+            return web.json_response(
+                {"code": "0", "data": [{"clOrdId": cl_oid, "ordId": "o1", "sCode": "0"}]}
+            )
+
+        req = replace(_sample_request(), client_order_id=None)
+        async with _client_for(handler) as client:
+            result = await client.place_order(req)
+            assert isinstance(result, Success)
+            cl_oid = captured["clOrdId"]
+            assert cl_oid.isalnum()
+            assert 1 <= len(cl_oid) <= 32
 
     async def test_business_error_preserves_data_scode(self) -> None:
         """顶层 code=1 时 data[].sCode/sMsg 必须保留（M12.4.3 实证缺口）。"""

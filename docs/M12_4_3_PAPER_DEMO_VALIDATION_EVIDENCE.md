@@ -384,3 +384,48 @@ channel`. They do not block REST order placement.
 
 **PAPER READY still NOT READY.** Run 9 must reveal the underlying `sCode`
 (e.g. balance / permission / instrument parameter) before any further fix.
+
+## 15. Run 9 (46842060997) — root cause: clOrdId format rejected by OKX
+
+The per-item envelope parser worked:
+
+```
+OKX 业务错误 1: All operations failed | sCode=51000 sMsg=Parameter clOrdId error
+```
+
+OKX V5 requires `clOrdId` to be **1–32 case-sensitive alphanumeric characters**
+(no hyphens / underscores). The harness generated `xpr-paper-l-<ms>` (hyphens),
+so every order was rejected before any trading logic ran. This also affects the
+adapter's default ID: `str(uuid.uuid4())` contains hyphens and would be rejected
+identically.
+
+### Fix
+
+- `tests/integration/paper_real/test_paper_demo_validation.py` — all three
+  client order IDs are now alphanumeric (`xprpaperl<ms>` / `xprpaperm<ms>` /
+  `xprpaperc<ms>`).
+- `xpr/adapters/okx/rest_client.py` — both default `ClientOrderId` constructions
+  use `uuid.uuid4().hex` (32 hex chars, OKX-safe). Unit test asserts the
+  generated ID is alphanumeric and ≤32 chars.
+
+### Known gap recorded for M12.4.4 (not changed here, G-1 discipline)
+
+`xpr/use_cases/trading/engine.py:168` builds `xpr-{uuid4()}` and
+`xpr/domain/order/entities.py:120` uses `str(uuid.uuid4())`; both contain
+hyphens and would hit the same `51000` on the real trading path. The domain
+layer is frozen (G-1: zero diff), and the use-case change is outside the
+currently evidenced harness path, so both are logged as gap candidates for a
+separate, explicitly authorized change rather than silently patched here.
+
+The private-channel warnings (`60018 orders doesn't exist`, `64003 fee tier`)
+persist and remain to be classified after the REST loop passes.
+
+### Gate result (after fix)
+
+`ruff 0` · `mypy --strict xpr: 0 issues / 134 files` · `import-linter 4 KEPT` ·
+`pytest 1090 passed, 4 skipped` · `coverage 95.02%` · domain diff empty.
+
+### Verdict
+
+**PAPER READY still NOT READY.** Run 10 is the first attempt with an OKX-legal
+client order ID; it should either reach SUBMITTED or expose the next real code.

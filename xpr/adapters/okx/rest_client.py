@@ -108,7 +108,7 @@ def _errno(exc: Exception) -> str | None:
 def _build_order_from_request(request: OrderRequest, exchange_order_id: str) -> Order:
     """从下单请求构造 SUBMITTED 状态订单（place_order 成功响应不含完整订单字段）。"""
     return Order(
-        client_order_id=request.client_order_id or ClientOrderId(str(uuid.uuid4())),
+        client_order_id=request.client_order_id or ClientOrderId(uuid.uuid4().hex),
         symbol=request.symbol,
         side=request.side,
         order_type=request.order_type,
@@ -346,7 +346,7 @@ class OKXRestClient(OrderPort, AccountPort):
             }
             if request.price is not None:
                 body["px"] = str(request.price)
-            cl_oid = request.client_order_id or ClientOrderId(str(uuid.uuid4()))
+            cl_oid = request.client_order_id or ClientOrderId(uuid.uuid4().hex)
             body["clOrdId"] = cl_oid
             if request.reduce_only:
                 body["reduceOnly"] = "true"

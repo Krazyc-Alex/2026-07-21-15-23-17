@@ -231,7 +231,7 @@ async def test_paper_demo_closed_loop() -> None:
             margin_mode=MarginMode(cfg.trading.margin_mode),
             td_mode=TradeMode(cfg.trading.margin_mode),
             position_side=PositionSide.NET,
-            client_order_id=ClientOrderId(f"xpr-paper-l-{_now_ms()}"),
+            client_order_id=ClientOrderId(f"xprpaperl{_now_ms()}"),
         )
         limit_res = await adapters.order.place_order(limit_req)
         if isinstance(limit_res, Failure):
@@ -266,7 +266,7 @@ async def test_paper_demo_closed_loop() -> None:
             margin_mode=MarginMode(cfg.trading.margin_mode),
             td_mode=TradeMode(cfg.trading.margin_mode),
             position_side=PositionSide.NET,
-            client_order_id=ClientOrderId(f"xpr-paper-m-{_now_ms()}"),
+            client_order_id=ClientOrderId(f"xprpaperm{_now_ms()}"),
         )
         mkt_res = await adapters.order.place_order(mkt_req)
         if isinstance(mkt_res, Failure):
@@ -316,7 +316,7 @@ async def test_paper_demo_closed_loop() -> None:
                 margin_mode=MarginMode(cfg.trading.margin_mode),
                 td_mode=TradeMode(cfg.trading.margin_mode),
                 position_side=PositionSide.NET,
-                client_order_id=ClientOrderId(f"xpr-paper-c-{_now_ms()}"),
+                client_order_id=ClientOrderId(f"xprpaperc{_now_ms()}"),
             )
             await asyncio.wait_for(
                 adapters.order.place_order(close_req), timeout=CLEANUP_TIMEOUT

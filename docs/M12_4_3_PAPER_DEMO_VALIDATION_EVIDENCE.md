@@ -891,3 +891,97 @@ The comment admits "proven ENV ISSUE non-defect", the code does not. With §24
 now supplying the proof, whether AC-3/4/5 may be admitted as ENV ISSUE is an
 **adjudication item**, not a code change to be made unilaterally — it decides
 whether M12.4.5 is PAPER READY.
+
+---
+
+## 27. ADR-024 实施：成交改由 `orders` 派生 —— M12.4.3 通过
+
+Adjudication: the `fills` channel was ruled out as a structural dependency
+(§24) and ADR-024 froze the replacement contract (fill derivation from
+`orders`). Two commits implement it, then three runs close the milestone.
+
+| Commit | Content |
+|--------|---------|
+| `9d9eb84` (tag `m12-step12.4.4-adr024-fill-derivation-v1.0`) | ADR-024 Contract Freeze |
+| `7967a0b` (tag `m12-step12.4.4-fill-derivation-implementation-v1.0`) | `OrderFillDeriver` + subscription set 3→2 + 12 unit tests |
+| `e37a397` | harness: flat-start preflight + AC-5 polling |
+| `fcdc570` | harness: post-cleanup position judged by `is_open` |
+
+### 27.1 Run 20 — derivation works, AC-4 turns PASS, AC-5 still not
+
+```
+AC-1 PASS  AC-2 PASS  AC-3 PASS  AC-4 PASS  AC-5 ENV ISSUE
+AC-6 PASS  AC-7 PASS  AC-10 PASS AC-11 PASS
+evidence: fills_received=2, position_opened_events=0
+```
+
+AC-3 turned PASS (both channels subscribe) and AC-4 turned PASS — the derived
+fill really arrives. AC-5 produced no `PositionOpened`, and the evidence held
+two independent causes:
+
+1. **A leftover position.** `TradingEngine.start()` reconciles against
+   `AccountPort` in the background; with an existing position
+   `PositionTracker._lifecycle` starts as `OPEN`, so a non-reducing fill lands
+   `before == after` → `NONE` → no `PositionOpened`. A0 now flattens before
+   `start()` and re-verifies emptiness, failing fast if it cannot.
+2. **A read-after-schedule race.** `_on_fill` appends to `fills`
+   *synchronously* but hands `_process_fill` to `create_task`; AC-4 returned on
+   the append and AC-5 then read an empty event store. AC-5 now polls until
+   `OBSERVE_TIMEOUT`.
+
+Both are harness defects, not product defects — `update_from_fill` behaved
+exactly as ADR-023 specifies.
+
+### 27.2 Runs 21 / 22 — green, twice
+
+```
+AC-1 PASS   AC-2 PASS   AC-3 PASS   AC-4 PASS   AC-5 PASS
+AC-6 PASS   AC-7 PASS   AC-8 P2 GAP AC-9 P2 GAP
+AC-10 PASS  AC-11 PASS
+```
+
+Run 21 (`e37a397`): `1 passed`, `fills_received=1`, `position_opened_events=1`.
+Run 22 (`fcdc570`): identical, plus `post_cleanup_position_open=false`,
+`post_cleanup_position_size="0"`.
+
+`fills_received=1` is the meaningful number: the market order produced **one**
+derived fill from `accFillSz: 0 → 1`, and it drove **one** lifecycle transition.
+Run 20's `2` was the leftover-position artifact.
+
+### 27.3 M12.4.3 verdict
+
+| AC | Result | Basis |
+|----|--------|-------|
+| AC-1 | PASS | LIMIT accepted → `SUBMITTED` (accepted ≠ filled) |
+| AC-2 | PASS | cancel accepted |
+| AC-3 | PASS | `orders` + `positions` login/subscribe |
+| AC-4 | PASS | derived fill delivered to the app layer |
+| AC-5 | PASS | `PositionOpened` emitted on a real transition |
+| AC-6 | PASS | `positions` WS projection established |
+| AC-7 | PASS | REST position ≡ WS projection |
+| AC-8 / AC-9 | P2 GAP | duplicate events / reconnect — out of M12.4.3 scope (M12.4.2 §6) |
+| AC-10 | PASS | flatten cleanup, verified flat (`size=0`) |
+| AC-11 | PASS | WS disconnect + session close |
+
+**M12.4.3 = PASS** (all P0/P1 items green, verified on two consecutive runs).
+
+### 27.4 Residual items carried forward
+
+- **AC-8 / AC-9 remain P2 GAP.** They were never pre-implemented as code
+  (M12.4.2 §6) and must be classified from real behaviour before LIVE.
+- **`trade_id` is synthetic** (`{ordId}@{accFillSz}`) per ADR-024 Decision 3 —
+  no exchange-level trade id is available on the `orders` channel.
+- **`orders` snapshot replay** — if OKX ever adds one, ADR-024 Decision 4 must
+  be re-reviewed (a replay would be counted as new fills).
+- **Security (unchanged):** the Demo key still carries `withdraw`. Re-issue as
+  `read_only,trade`.
+
+Gate status at the close of M12.4.3:
+
+```
+ruff check                  All checks passed
+mypy --strict               0 errors (135 files)
+lint-imports                4 kept, 0 broken
+pytest                      1107 passed, 4 skipped
+git diff -- xpr/domain      empty
+```

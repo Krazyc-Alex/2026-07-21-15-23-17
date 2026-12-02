@@ -32,6 +32,8 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from xpr.domain.shared.result import Failure
+
 # Populate os.environ from project-root .env so EnvSecretProvider can read creds.
 load_dotenv(Path(".env"), override=False)
 
@@ -229,7 +231,10 @@ async def test_paper_demo_closed_loop() -> None:
             client_order_id=ClientOrderId(f"xpr-paper-l-{_now_ms()}"),
         )
         limit_res = await adapters.order.place_order(limit_req)
-        assert limit_res.is_ok(), f"place LIMIT failed: {limit_res.error}"
+        if isinstance(limit_res, Failure):
+            pytest.fail(
+                f"place LIMIT failed: {limit_res.error} / {limit_res.reason}"
+            )
         placed = limit_res.value
         # Core invariant A: order accepted (SUBMITTED) != order filled
         assert placed.status == OrderStatus.SUBMITTED, (
@@ -244,7 +249,8 @@ async def test_paper_demo_closed_loop() -> None:
 
         # AC-2: cancel the LIMIT order
         cancel_res = await adapters.order.cancel_order(placed.client_order_id)
-        assert cancel_res.is_ok(), f"cancel failed: {cancel_res.error}"
+        if isinstance(cancel_res, Failure):
+            pytest.fail(f"cancel failed: {cancel_res.error} / {cancel_res.reason}")
         results[2] = "PASS"
 
         # AC-5/6/7: MARKET order → fill → lifecycle → positions → reconcile
@@ -260,7 +266,10 @@ async def test_paper_demo_closed_loop() -> None:
             client_order_id=ClientOrderId(f"xpr-paper-m-{_now_ms()}"),
         )
         mkt_res = await adapters.order.place_order(mkt_req)
-        assert mkt_res.is_ok(), f"place MARKET failed: {mkt_res.error}"
+        if isinstance(mkt_res, Failure):
+            pytest.fail(
+                f"place MARKET failed: {mkt_res.error} / {mkt_res.reason}"
+            )
 
         # AC-4 (fills): wait for WS fill delivery
         fill_ok = await _wait_until(lambda: len(fills) >= 1, OBSERVE_TIMEOUT)
